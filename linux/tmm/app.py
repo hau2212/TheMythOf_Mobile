@@ -1,0 +1,274 @@
+"""app.py - liệt kê / cài / chọn app, nhận diện framework + kiến trúc, profile theo từng app."""
+import json
+import os
+import re
+import time
+
+from . import common as C
+from . import device as D
+
+APP = {}
+
+
+def third_party_apps():
+    res = []
+    for l in D.adbq('shell', 'pm', 'list', 'packages', '-3', '-U'):
+        m = re.match(r'^package:(\S+)\s+uid:(\d+)', l)
+        if m:
+            res.append((m.group(1), m.group(2)))
+    return sorted(res)
+
+
+def app_uid(pkg):
+    for l in D.adbq('shell', 'pm', 'list', 'packages', '-U', pkg):
+        m = re.match(r'^package:(\S+)\s+uid:(\d+)', l)
+        if m and m.group(1) == pkg:
+            return m.group(2)
+    return None
+
+
+def dump_info(pkg):
+    txt = '\n'.join(D.adbq('shell', 'dumpsys', 'package', pkg))
+    g = lambda rx: (re.search(rx, txt).group(1) if re.search(rx, txt) else '')  # noqa: E731
+    abi = g(r'primaryCpuAbi=(\S+)')
+    return {'version_name': g(r'versionName=(\S+)'), 'version_code': g(r'versionCode=(\d+)'),
+            'primary_abi': '' if abi == 'null' else abi}
+
+
+def profile_path(pkg):
+    return os.path.join(C.PROFILES, pkg + '.json')
+
+
+def load_profile(pkg):
+    p = profile_path(pkg)
+    if os.path.exists(p):
+        try:
+            with open(p, encoding='utf-8') as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def save_profile(prof):
+    with open(profile_path(prof['Package']), 'w', encoding='utf-8') as f:
+        json.dump(prof, f, indent=2, ensure_ascii=False)
+
+
+def pull_apks(pkg):
+    d = os.path.join(C.WORK, 'apps', pkg)
+    os.makedirs(d, exist_ok=True)
+    files = []
+    for l in D.adb('shell', 'pm', 'path', pkg):
+        m = re.match(r'^package:(.+\.apk)\s*$', l)
+        if not m:
+            continue
+        remote = m.group(1)
+        local = os.path.join(d, os.path.basename(remote))
+        size = ''.join(D.adbq('shell', 'stat', '-c', '%s', remote)).strip()
+        if not (os.path.exists(local) and str(os.path.getsize(local)) == size):
+            D.adb('pull', remote, local, timeout=600)
+        if os.path.exists(local):
+            files.append(local)
+    return files
+
+
+def detect_framework(apks):
+    entries = []
+    for a in apks:
+        entries += C.zip_entries(a)
+    abis = sorted({e.split('/')[1] for e in entries if re.match(r'^lib/[^/]+/[^/]+\.so$', e)})
+    has = lambda rx: any(re.match(rx, e) for e in entries)  # noqa: E731
+    fw = 'Native (Java/Kotlin)'
+    if has(r'^lib/[^/]+/libflutter\.so$'):
+        fw = 'Flutter'
+    elif has(r'^lib/[^/]+/libreactnativejni\.so$') or has(r'^lib/[^/]+/libhermes\.so$') or has(r'^assets/index\.android\.bundle$'):
+        fw = 'React Native'
+    elif has(r'^lib/[^/]+/libmonodroid\.so$') or has(r'^lib/[^/]+/libmonosgen') or has(r'^assemblies/'):
+        fw = 'Xamarin/.NET MAUI'
+    elif has(r'^lib/[^/]+/libunity\.so$') or has(r'^lib/[^/]+/libil2cpp\.so$'):
+        fw = 'Unity'
+    elif has(r'^assets/(www|public)/cordova\.js$') or has(r'^assets/capacitor\.config\.json$'):
+        fw = 'Cordova/Capacitor (WebView)'
+    return fw, abis
+
+
+def abi_family(abi):
+    if abi.startswith('arm'):
+        return 'arm'
+    if abi.startswith('x86'):
+        return 'x86'
+    return ''
+
+
+def frida_arch(abi):
+    return {'arm64-v8a': 'arm64', 'armeabi-v7a': 'arm', 'armeabi': 'arm', 'x86_64': 'x86_64', 'x86': 'x86'}.get(abi or '', '')
+
+
+def abi_plan(primary_abi, app_abis):
+    """ABI mà Android thật sự chạy app bằng, và có phải chạy qua lớp dịch ARM không.
+    So với ro.product.cpu.abi (kiến trúc thật), KHÔNG so với abilist: emulator có lớp dịch liệt kê cả arm64."""
+    dev_abi = (D.S['dev'] or {}).get('abi', '')
+    app_abi = primary_abi
+    if not app_abi:
+        if dev_abi in app_abis:
+            app_abi = dev_abi
+        elif app_abis:
+            app_abi = app_abis[0]
+    if not app_abi:
+        app_abi = dev_abi                   # app thuần Java, không có lib native
+    translated = bool(app_abi and dev_abi and abi_family(app_abi) != abi_family(dev_abi))
+    return {'AppAbi': app_abi, 'Translated': translated, 'FridaArch': frida_arch(app_abi) or frida_arch(dev_abi)}
+
+
+def update_profile(pkg, force=False):
+    uid = app_uid(pkg)
+    if not uid:
+        return None
+    di = dump_info(pkg)
+    prof = load_profile(pkg)
+    if force or not prof or str(prof.get('VersionCode')) != str(di['version_code']):
+        C.info('Phân tích %s (kéo APK về work/apps/%s/ ...)' % (pkg, pkg))
+        fw, abis = detect_framework(pull_apks(pkg))
+        prof = {'Package': pkg, 'VersionName': di['version_name'], 'VersionCode': di['version_code'],
+                'Framework': fw, 'Abis': abis, 'Hook': 'flutter' if fw == 'Flutter' else 'android',
+                'Analyzed': time.strftime('%Y-%m-%dT%H:%M:%S')}
+    prof['Uid'] = uid
+    prof['PrimaryAbi'] = di['primary_abi']
+    prof.update(abi_plan(di['primary_abi'], prof.get('Abis') or []))
+    # HookMode: 'frida' = chạy Frida; 'none' = không Frida (chỉ DNAT + CA hệ thống).
+    # -force (chọn lại app từ menu) = xét lại từ đầu.
+    if force or not prof.get('HookMode'):
+        prof['HookMode'] = 'frida'
+    save_profile(prof)
+    return prof
+
+
+def set_hook_mode(prof, mode):
+    prof['HookMode'] = mode
+    save_profile(prof)
+
+
+def clear_native_libs(pkg):
+    """Sau khi Frida spawn hỏng app arm64 trên máy x86_64, thư mục lib đã giải nén còn kẹt -> xoá."""
+    C.info('Dọn thư mục lib đã giải nén của %s (app sẽ tự tạo lại khi mở)' % pkg)
+    D.adb('shell', 'am', 'force-stop', pkg)
+    D.root_cmd('rm -rf /data/data/%s/app_lib' % pkg)
+    D.root_cmd('rm -rf /data/data/%s/code_cache' % pkg)
+
+
+def start_normally(pkg):
+    D.adb('shell', 'am', 'force-stop', pkg)
+    D.adb('shell', 'monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1')
+
+
+def show_warnings(prof):
+    dev_abi = (D.S['dev'] or {}).get('abi', '')
+    if prof.get('Translated'):
+        C.warn('App dùng thư viện %s trên máy %s — nó đang chạy qua lớp dịch ARM.' % (prof['AppAbi'], dev_abi))
+        C.hint('Frida bản %s spawn app này sẽ làm app crash (dlopen từ chối lib khác kiến trúc).' % dev_abi)
+        C.hint('Script sẽ dùng frida-server bản %s chạy qua lớp dịch; hỏng thì tự chuyển sang chế độ không Frida.' % prof['FridaArch'])
+        if prof.get('HookMode') == 'none':
+            C.info('App này đang đặt ở chế độ không Frida: chỉ DNAT + CA hệ thống (đủ dùng nếu app không pin cert).')
+    fw = prof.get('Framework', '')
+    if fw.startswith('Xamarin'):
+        C.warn('Xamarin/.NET dùng TLS riêng (Mono/BoringSSL). Script unpinning Java có thể chưa đủ.')
+    elif fw == 'Unity':
+        C.warn('Unity (il2cpp) thường dùng UnityWebRequest/BoringSSL riêng. Script unpinning Java có thể chưa đủ.')
+    elif fw == 'React Native':
+        C.info('React Native dùng OkHttp phía Java: script unpinning Android thường bắt được.')
+
+
+# ------------------------------------------------------------------ cài app
+def install_file(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.apk':
+        return 'Success' in ' '.join(D.adb('install', '-r', '-g', path, timeout=600))
+    if ext in ('.apks', '.xapk', '.zip'):
+        tmp = os.path.join(C.WORK, 'split-' + os.path.splitext(os.path.basename(path))[0])
+        if os.path.exists(tmp):
+            import shutil
+            shutil.rmtree(tmp)
+        C.unzip(path, tmp)
+        apks = []
+        obb = False
+        for dp, _, files in os.walk(tmp):
+            for f in files:
+                if f.endswith('.apk'):
+                    apks.append(os.path.join(dp, f))
+                if f.endswith('.obb'):
+                    obb = True
+        if not apks:
+            C.bad('Không thấy file .apk nào bên trong')
+            return False
+        if obb:
+            C.warn('Gói có file OBB: script không tự chép OBB.')
+        return 'Success' in ' '.join(D.adb('install-multiple', '-r', '-g', *apks, timeout=900))
+    C.bad('Không hỗ trợ định dạng %s (.apkm bị mã hoá: dùng APKMirror Installer trên máy ảo)' % ext)
+    return False
+
+
+def new_package(before):
+    old = {p for p, _ in before}
+    new = [p for p, _ in third_party_apps() if p not in old]
+    return new[0] if new else None
+
+
+def select_app():
+    """Menu chọn app: app đã cài / cài từ apps/ / mở Play Store / lọc theo tên."""
+    apps_dir = os.path.join(C.ROOT, 'apps')
+    while True:
+        lst = third_party_apps()
+        C.say()
+        C.say('     Chọn app để bắt traffic:', 'white')
+        for i, (p, uid) in enumerate(lst, 1):
+            prof = load_profile(p)
+            tag = '  [%s%s]' % (prof['Framework'], ', qua lớp dịch ARM' if prof.get('Translated') else '') if prof else ''
+            C.say('     %3d. %s  (uid %s)%s' % (i, p, uid, tag))
+        n = len(lst)
+        C.say('     %3d. Cài APK từ thư mục apps/' % (n + 1), 'cyan')
+        C.say('     %3d. Mở Google Play trên máy ảo để cài app' % (n + 2), 'cyan')
+        C.say('     %3d. Lọc theo tên' % (n + 3), 'cyan')
+        c = C.read_choice('Nhập số', n + 3)
+        if c <= n:
+            return lst[c - 1][0]
+        if c == n + 1:
+            files = sorted(f for f in os.listdir(apps_dir)
+                           if os.path.splitext(f)[1].lower() in ('.apk', '.apks', '.xapk', '.zip')) if os.path.isdir(apps_dir) else []
+            if not files:
+                C.warn('Thư mục %s chưa có file .apk/.apks/.xapk. Chép file vào rồi chọn lại.' % apps_dir)
+                continue
+            for i, f in enumerate(files, 1):
+                C.say('     %d. %s' % (i, f))
+            k = C.read_choice('Chọn file', len(files))
+            if install_file(os.path.join(apps_dir, files[k - 1])):
+                C.ok('Cài xong')
+                np = new_package(lst)
+                if np:
+                    return np
+            else:
+                C.bad('Cài thất bại (xem log)')
+            continue
+        if c == n + 2:
+            if not D.has_playstore():
+                C.warn('Máy ảo này không có Play Store (image Google APIs / AOSP). Dùng cách cài từ apps/.')
+                continue
+            q = C.read_text('Nhập package id (vd com.example.app) hoặc từ khoá tìm kiếm')
+            if not q:
+                continue
+            uri = 'market://details?id=' + q if re.match(r'^[a-zA-Z][\w]*(\.[\w]+)+$', q) else 'market://search?q=' + q
+            D.adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', uri)
+            C.wait_user('Trên máy ảo: đăng nhập Google (nếu cần) và bấm Install, đợi cài xong')
+            np = new_package(lst)
+            if np:
+                C.ok('Đã cài: ' + np)
+                return np
+            if '.' in q and app_uid(q):
+                return q
+            C.warn('Chưa thấy app mới. Chọn lại trong danh sách.')
+            continue
+        f = C.read_text('Từ khoá')
+        m = [p for p, _ in lst if f.lower() in p.lower()]
+        if len(m) == 1:
+            return m[0]
+        C.warn('%d app khớp %r' % (len(m), f))

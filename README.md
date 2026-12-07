@@ -6,7 +6,16 @@ Lệnh nào script cũng in ra màn hình, nên bạn học được cách tự 
 
 > Chỉ dùng cho app bạn được phép kiểm thử (lab, app của mình, dự án pentest có ủy quyền).
 
-## Dùng nhanh
+Có hai bản, dùng chung `config.json`, `hooks/`, `helpers/`, `apps/`:
+
+| | Windows | Linux |
+|---|---|---|
+| Chạy | `Start.cmd` | `./start.sh` |
+| Viết bằng | PowerShell 5.1 | Python 3 (chỉ thư viện chuẩn) |
+| Giả định | đã có Android Studio + AVD | **máy mới tinh**: script tự dựng Java, Android SDK, KVM, system image, AVD |
+| Tài liệu | phần dưới đây | [docs/LINUX.md](docs/LINUX.md) |
+
+## Dùng nhanh (Windows)
 
 1. Tải repo về (Code > Download ZIP), giải nén ra một thư mục, ví dụ `C:\TheMythOf_Mobile`.
 2. Mở **Burp Suite**. Bật listener cổng `8080` và tick **Support invisible proxying** (script sẽ kiểm tra giúp).
@@ -144,7 +153,8 @@ Với lib arm64/arm thì script chỉ kiểm tra được pattern có sẵn, kh�
 ## Cấu trúc thư mục
 
 ```
-Start.cmd, mobile.ps1        menu + lệnh
+start.sh, linux/             bản Linux (linux/mobile.py + linux/tmm/*.py)
+Start.cmd, mobile.ps1        bản Windows: menu + lệnh
 config.json                  cấu hình
 lib\                         Common, Device (adb/root/rootAVD), Burp (CA), App, Frida, Redirect (iptables), Stages
 helpers\flutter_scan.py      kiểm tra/tìm pattern libflutter.so (chỉ dùng thư viện chuẩn Python)
@@ -159,6 +169,7 @@ tools\ logs\ work\ profiles\ state.json   sinh ra khi chạy (không commit)
 
 - [docs/HUONG_DAN_THU_CONG.md](docs/HUONG_DAN_THU_CONG.md): làm toàn bộ bằng tay, không cần script (có phần bẫy quoting của PowerShell và phần app arm64).
 - [docs/LOI_THUONG_GAP.md](docs/LOI_THUONG_GAP.md): bảng lỗi, nguyên nhân và cách sửa.
+- [docs/LINUX.md](docs/LINUX.md): bản Linux — dựng môi trường từ con số 0, chọn máy ảo, lỗi riêng của Linux (KVM, venv...).
 
 ## Ghi công
 
