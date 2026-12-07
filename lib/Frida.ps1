@@ -98,11 +98,51 @@ function Get-FridaServerFile([string]$Version, [string]$Arch) {
     return $null
 }
 
+# Kien truc cua /data/local/tmp/frida-server hien tai. File that (khong phai symlink) -> coi nhu
+# kien truc that cua may, vi do la cach setup cu / lam tay.
+function Get-FridaRemoteArch {
+    $l = ((AdbQ shell readlink /data/local/tmp/frida-server) -join '').Trim()
+    if ($l -match 'frida-server-(\S+)$') { return $Matches[1] }
+    $exists = ((AdbQ shell ls /data/local/tmp/frida-server) -join '')
+    if ($exists -match 'No such file') { return '' }
+    if ($script:Dev) { return (Get-FridaArch $script:Dev.Abi) }
+    return ''
+}
+
 function Get-FridaServerState {
     $ver = ((AdbQ shell /data/local/tmp/frida-server --version) -join ' ').Trim()
     if ($ver -notmatch '^\d+\.\d+\.\d+') { $ver = '' }
     $fpid = ((Invoke-Root 'pidof frida-server' -Quiet) -join ' ').Trim()
-    return [pscustomobject]@{ Version = $ver; Running = ($fpid -match '^\d+') }
+    return [pscustomobject]@{ Version = $ver; Running = ($fpid -match '^\d+'); Arch = (Get-FridaRemoteArch) }
+}
+
+# Dat frida-server dung kien truc: giu moi ban o /data/local/tmp/frida-server-<arch>,
+# roi symlink /data/local/tmp/frida-server sang ban dang can (doi qua lai khong phai push lai).
+function Set-FridaServerArch([string]$Arch, [string]$Version) {
+    $remote = "/data/local/tmp/frida-server-$Arch"
+    $have = ((AdbQ shell ls $remote) -join '')
+    if ($have -match 'No such file') {
+        $devArch = ''
+        if ($script:Dev) { $devArch = Get-FridaArch $script:Dev.Abi }
+        $curArch = Get-FridaRemoteArch
+        $curVer = ((AdbQ shell /data/local/tmp/frida-server --version) -join ' ').Trim()
+        $isPlainFile = -not (((AdbQ shell readlink /data/local/tmp/frida-server) -join '').Trim())
+        if ($isPlainFile -and $Arch -eq $devArch -and $curArch -eq $Arch -and $curVer -eq $Version) {
+            Info "Giu lai frida-server $Arch da co san tren may ao"
+            Invoke-Root "mv /data/local/tmp/frida-server $remote" | Out-Null
+        } else {
+            $bin = Get-FridaServerFile $Version $Arch
+            if (-not $bin) {
+                Wait-User "Tai frida-server-$Version-android-$Arch.xz (github.com/frida/frida/releases), giai nen vao tools\frida\ voi ten frida-server-$Version-android-$Arch"
+                $bin = Get-FridaServerFile $Version $Arch
+                if (-not $bin) { return $false }
+            }
+            Adb push $bin $remote | Out-Null
+        }
+    }
+    Invoke-Root "chmod 755 $remote" | Out-Null
+    Invoke-Root "ln -sf $remote /data/local/tmp/frida-server" | Out-Null
+    return $true
 }
 
 function Start-FridaServer {
@@ -232,10 +272,12 @@ function Get-HookScripts($Prof, $Cert) {
 
 # Mở cửa sổ riêng chạy frida (spawn app + nạp script), output ghi ra logs\frida-*.log.
 # Lệnh cũng được lưu thành logs\hook-<package>.ps1 để bạn tự chạy lại.
-function Start-Hook($Prof, [string[]]$Scripts) {
+function Start-Hook($Prof, [string[]]$Scripts, [switch]$Attach) {
     $frida = Get-VenvBin 'frida'
     $log = Join-Path $script:LogDir ("frida-{0}-{1}.log" -f $Prof.Package, (Get-Date -Format 'HHmmss'))
-    $parts = @("& '$frida'", '-D', $script:Serial, '-f', $Prof.Package)
+    $mode = @('-f', $Prof.Package)
+    if ($Attach) { $mode = @('-n', $Prof.Package) }
+    $parts = @("& '$frida'", '-D', $script:Serial) + $mode
     foreach ($s in $Scripts) { $parts += @('-l', "'$s'") }
     $parts += @('-o', "'$log'")
     $cmd = $parts -join ' '
@@ -243,13 +285,21 @@ function Start-Hook($Prof, [string[]]$Scripts) {
     $body = "# Chạy lại hook bằng tay: powershell -ExecutionPolicy Bypass -File `"$runner`"`r`n" +
         "`$Host.UI.RawUI.WindowTitle = 'Frida - $($Prof.Package)'`r`n" + $cmd + "`r`n"
     [IO.File]::WriteAllText($runner, $body, (New-Object System.Text.UTF8Encoding $true))
-    Show-Cmd ("frida -D {0} -f {1} {2} -o logs\{3}" -f $script:Serial, $Prof.Package, (($Scripts | ForEach-Object { '-l ' + (Split-Path -Leaf $_) }) -join ' '), (Split-Path -Leaf $log))
+    $flag = '-f'
+    if ($Attach) { $flag = '-n' }
+    Show-Cmd ("frida -D {0} {1} {2} {3} -o logs\{4}" -f $script:Serial, $flag, $Prof.Package, (($Scripts | ForEach-Object { '-l ' + (Split-Path -Leaf $_) }) -join ' '), (Split-Path -Leaf $log))
     Info "Lệnh đầy đủ lưu ở: $runner"
-    Adb shell am force-stop $Prof.Package | Out-Null
+    if ($Attach) {
+        Info 'Chế độ attach: mở app trước rồi Frida bám vào tiến trình đang chạy.'
+        Start-AppNormally $Prof.Package
+        Start-Sleep -Seconds 1
+    } else {
+        Adb shell am force-stop $Prof.Package | Out-Null
+    }
     if ($script:IsWin) {
         Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$runner`"") | Out-Null
     } else {
-        Warn "Không phải Windows: tự chạy $runner"
+        Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', $runner) | Out-Null
     }
     return $log
 }
@@ -270,6 +320,14 @@ function Watch-HookLog([string]$Log, [string]$Kind) {
     $warned = $false
     while ((Get-Date) -lt $end) {
         $t = Read-LogText $Log
+        if ($t -match 'is for EM_|UnsatisfiedLinkError|has unexpected e_machine') {
+            Bad 'App crash do lệch kiến trúc: tiến trình chạy khác kiến trúc với thư viện của app'
+            return 'archmismatch'
+        }
+        if ($t -match 'unable to find process with name|Failed to attach') {
+            Bad 'Không attach được vào tiến trình (app chưa chạy hoặc đã thoát)'
+            return 'noprocess'
+        }
         if ($t -match 'Failed to spawn|unable to (find|connect)|need Gadget|server terminated|Process crashed|Process terminated') {
             Bad 'Frida báo lỗi khi spawn/attach (xem cửa sổ frida)'
             return 'error'

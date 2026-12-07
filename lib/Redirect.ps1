@@ -49,6 +49,18 @@ function Get-RedirectState {
     return $st
 }
 
+# Bo dem cua chain chan UDP (QUIC) va IPv6: cho biet app dang di duong nao khi no khong ra Burp.
+function Get-RejectPackets {
+    $v4 = $null; $v6 = $null
+    foreach ($l in (Invoke-Root 'iptables -w -L TMM_FLT -v -n -x' -Quiet)) {
+        if ($l -match '^\s*(\d+)\s+\d+\s+REJECT') { $v4 = [int64]$Matches[1] }
+    }
+    foreach ($l in (Invoke-Root 'ip6tables -w -L TMM_FLT6 -v -n -x' -Quiet)) {
+        if ($l -match '^\s*(\d+)\s+\d+\s+REJECT\s+tcp') { $v6 = [int64]$Matches[1] }
+    }
+    return [pscustomobject]@{ Udp = $v4; Ipv6Tcp = $v6 }
+}
+
 function Get-DnatPackets {
     $o = Invoke-Root 'iptables -w -t nat -L TMM_OUT -v -n -x' -Quiet
     foreach ($l in $o) {

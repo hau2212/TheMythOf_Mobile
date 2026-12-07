@@ -20,6 +20,14 @@ function L([string]$Cmd, [string]$Comment = '') {
 function LNote([string]$Text) { Say "     $Text" 'DarkCyan' }
 
 function Get-PH { return "$($script:Cfg.ProxyHostFromDevice):$($script:Cfg.ProxyPort)" }
+
+# Kien truc frida-server can dung = kien truc ma APP chay (khong phai cua may ao,
+# vi app arm64 tren may x86_64 chay qua lop dich ARM).
+function Get-WantFridaArch {
+    if ($script:App -and $script:App.FridaArch) { return $script:App.FridaArch }
+    if ($script:Dev) { return (Get-FridaArch $script:Dev.Abi) }
+    return ''
+}
 function Get-SuPrefix { if ($script:RootMode -eq 'magisk') { return 'adb shell su -c ' } return 'adb shell ' }
 
 $script:StageDefs = [ordered]@{}
@@ -248,7 +256,8 @@ $script:StageDefs['cert'] = [pscustomobject]@{
 $script:StageDefs['app'] = [pscustomobject]@{
     Id = 'app'; Title = '6. Chọn app + nhận diện framework'; Critical = $true; RetryRunsFix = $false
     Why = @('Lấy UID của app (iptables lọc theo UID), kéo APK về để biết app là Flutter / React Native / Java...',
-        'rồi chọn script hook tương ứng. Mỗi app có 1 profile riêng trong profiles\.')
+        'và app chạy bằng lib kiến trúc nào — arm64 trên máy x86_64 là chạy qua lớp dịch, Frida sẽ khác đi.',
+        'Mỗi app có 1 profile riêng trong profiles\.')
     Check = {
         $pkg = $script:PackageArg
         if (-not $pkg) { $pkg = Get-StateValue 'Package' }
@@ -259,7 +268,11 @@ $script:StageDefs['app'] = [pscustomobject]@{
         $script:App = $prof
         Set-StateValue 'Package' $pkg
         Show-AppWarnings $prof
-        return New-Result $true "$pkg | uid $($prof.Uid) | $($prof.Framework) | ABI $($prof.PrimaryAbi) | hook: $($prof.Hook)"
+        $abi = "$($prof.AppAbi)"
+        if ($prof.Translated) { $abi = "$($prof.AppAbi) qua lớp dịch" }
+        $hk = $prof.Hook
+        if ($prof.HookMode -eq 'none') { $hk = "$($prof.Hook) (chế độ không Frida)" }
+        return New-Result $true "$pkg | uid $($prof.Uid) | $($prof.Framework) | ABI $abi | hook: $hk"
     }
     Fix = {
         $sel = Select-App
@@ -281,48 +294,59 @@ $script:StageDefs['app'] = [pscustomobject]@{
 # ==================================================================== 7. FRIDA-SERVER
 $script:StageDefs['frida'] = [pscustomobject]@{
     Id = 'frida'; Title = '7. frida-server trên máy ảo'; Critical = $false; RetryRunsFix = $false
-    Why = @('frida-server phải cùng version với frida trên host và đúng kiến trúc CPU của máy ảo.',
+    Why = @('frida-server phải cùng version với frida trên host, và đúng kiến trúc mà APP chạy.',
+        'App arm64 trên máy x86_64 cần frida-server arm64 (chạy qua lớp dịch), không phải bản của máy ảo.',
         'Nó chạy bằng root và mất sau reboot -> resume tự chạy lại.')
     Check = {
+        if ($script:App -and $script:App.HookMode -eq 'none') {
+            return New-Result $true 'Bỏ qua: app đang ở chế độ không Frida (chỉ DNAT + CA hệ thống)'
+        }
         if (-not $script:FridaVersion) { $script:FridaVersion = Get-FridaClientVersion }
-        Show-Cmd ('adb shell /data/local/tmp/frida-server --version   ;   ' + (Get-SuPrefix) + '"pidof frida-server"')
+        $want = Get-WantFridaArch
+        Show-Cmd ('adb shell /data/local/tmp/frida-server --version   ;   adb shell readlink /data/local/tmp/frida-server   ;   ' + (Get-SuPrefix) + '"pidof frida-server"')
         $s = Get-FridaServerState
-        if (-not $s.Version) { return New-Result $false 'Chưa có /data/local/tmp/frida-server' 'Script sẽ tải đúng version + kiến trúc và push lên' }
+        if ($want -and $s.Arch -and $s.Arch -ne $want) {
+            return New-Result $false "frida-server trên máy là bản $($s.Arch), app cần bản $want" 'Script sẽ đổi sang bản khớp với app'
+        }
+        if (-not $s.Version) { return New-Result $false 'Chưa có /data/local/tmp/frida-server (hoặc không chạy được)' "Script sẽ tải bản $want rồi push lên" }
         if ($s.Version -ne $script:FridaVersion) { return New-Result $false "frida-server $($s.Version) khác client $($script:FridaVersion)" 'Script sẽ thay bằng bản khớp' }
         if (-not $s.Running) { return New-Result $false "frida-server $($s.Version) chưa chạy" 'Script sẽ chạy nó (nền, root)' }
         if (-not (Test-FridaPs)) { return New-Result $false 'frida-ps không kết nối được frida-server' }
-        return New-Result $true "frida-server $($s.Version) đang chạy, khớp client"
+        $extra = ''
+        if ($script:App -and $script:App.Translated) { $extra = " | bản $want chạy qua lớp dịch, khớp app $($script:App.AppAbi)" }
+        return New-Result $true "frida-server $($s.Version) đang chạy, khớp client$extra"
     }
     Fix = {
-        $s = Get-FridaServerState
-        if ($s.Version -ne $script:FridaVersion) {
-            $arch = Get-FridaArch $script:Dev.Abi
-            if (-not $arch) { Bad "Không biết kiến trúc '$($script:Dev.Abi)'"; return }
-            $bin = Get-FridaServerFile $script:FridaVersion $arch
-            if (-not $bin) {
-                Wait-User "Tải frida-server-$($script:FridaVersion)-android-$arch.xz (github.com/frida/frida/releases), giải nén vào tools\frida\ với tên frida-server-$($script:FridaVersion)-android-$arch"
-                $bin = Get-FridaServerFile $script:FridaVersion $arch
-                if (-not $bin) { return }
-            }
-            Invoke-Root 'pkill -f frida-server' | Out-Null
-            Adb push $bin /data/local/tmp/frida-server | Out-Null
-            Invoke-Root 'chmod 755 /data/local/tmp/frida-server' | Out-Null
-        } elseif ($s.Running) {
-            Invoke-Root 'pkill -f frida-server' | Out-Null
-            Start-Sleep -Seconds 1
+        $want = Get-WantFridaArch
+        if (-not $want) { Bad "Không xác định được kiến trúc cần dùng ('$($script:Dev.Abi)')"; return }
+        if ($script:App -and $script:App.Translated) {
+            Info "App chạy $($script:App.AppAbi) qua lớp dịch, nên dùng frida-server bản $want thay vì bản của máy ảo."
         }
+        Invoke-Root 'pkill -f frida-server' | Out-Null
+        Start-Sleep -Seconds 1
+        if (-not (Set-FridaServerArch $want $script:FridaVersion)) { return }
         Start-FridaServer
+        $s = Get-FridaServerState
+        if ((-not $s.Running -or -not $s.Version) -and $script:App -and $script:App.Translated) {
+            Warn "frida-server bản $want không chạy được trên máy ảo này (lớp dịch ARM không chạy binary arm64 từ shell)."
+            Hint 'Chuyển app sang chế độ không Frida: chỉ DNAT + CA hệ thống, vẫn đọc được traffic nếu app không pin cert.'
+            Set-HookMode $script:App 'none'
+        }
     }
     Learn = {
         $v = $script:FridaVersion
         if (-not $v) { $v = '<version>' }
-        $arch = '<arch>'
-        if ($script:Dev) { $a = Get-FridaArch $script:Dev.Abi; if ($a) { $arch = $a } }
+        $arch = Get-WantFridaArch
+        if (-not $arch) { $arch = '<arch>' }
         L 'frida --version' "client, vd $v"
+        if ($script:App -and $script:App.Translated) {
+            LNote "App chạy $($script:App.AppAbi) qua lớp dịch ARM, nên lấy frida-server bản $arch (theo app), không phải theo máy ảo."
+        }
         L "Invoke-WebRequest https://github.com/frida/frida/releases/download/$v/frida-server-$v-android-$arch.xz -OutFile fs.xz"
         LNote 'Giải nén .xz bằng 7-Zip, được file frida-server-...'
-        L "adb push frida-server-$v-android-$arch /data/local/tmp/frida-server"
-        L ((Get-SuPrefix) + '"chmod 755 /data/local/tmp/frida-server"')
+        L "adb push frida-server-$v-android-$arch /data/local/tmp/frida-server-$arch"
+        L ((Get-SuPrefix) + "`"chmod 755 /data/local/tmp/frida-server-$arch`"")
+        L ((Get-SuPrefix) + "`"ln -sf /data/local/tmp/frida-server-$arch /data/local/tmp/frida-server`"") 'giữ nhiều bản, đổi qua lại không phải push lại'
         L ((Get-SuPrefix) + '"/data/local/tmp/frida-server -D"' ) 'chạy nền (-D)'
         L 'frida-ps -U' 'liệt kê process = kết nối OK'
     }
@@ -384,10 +408,21 @@ function Wait-Traffic($Before) {
 function Show-Diagnosis([string]$HookStatus, $Delta) {
     Say ''
     Say '     CHẨN ĐOÁN THEO 3 MỨC' 'White'
+    $rej = Get-RejectPackets
     if (-not $Delta) {
-        Bad 'Mức 1 - chưa có gói nào bị DNAT:'
+        Bad 'Mức 1 - chưa có gói nào bị DNAT sang Burp:'
         Hint 'app chưa gửi request (thao tác thêm), hoặc UID sai (app cài lại -> chạy resume),'
-        Hint 'hoặc app đang giữ kết nối cũ từ trước khi đặt rule -> chạy lại hook (script force-stop app).'
+        Hint 'hoặc app giữ kết nối cũ từ trước khi đặt rule -> chạy lại hook (script force-stop app).'
+        if ($rej.Ipv6Tcp) {
+            Bad "   ip6tables đã chặn $($rej.Ipv6Tcp) gói TCP IPv6 của app."
+            Hint '   App đi IPv6 và không tự lùi về IPv4. Bỏ chặn để kiểm chứng:'
+            Hint '   adb shell su -c "ip6tables -w -F TMM_FLT6"   (lúc đó traffic IPv6 đi thẳng, không qua Burp)'
+            Hint '   Muốn ép IPv4: đặt BlockIPv6=false rồi tắt IPv6 ở máy ảo, hoặc dùng app/máy khác.'
+        }
+        if ($rej.Udp) {
+            Warn "   iptables đã chặn $($rej.Udp) gói UDP của app: app đang thử QUIC/HTTP3."
+            Hint '   App không lùi về TCP thì bỏ chặn: adb shell su -c "iptables -w -F TMM_FLT"'
+        }
     } else { Ok "Mức 1 - DNAT OK (+$Delta gói tới Burp)" }
     Say '     Mức 2 - xem Burp > Dashboard > Event log:' 'White'
     Hint '"violates HTTP protocol"               -> chưa bật Support invisible proxying'
@@ -396,6 +431,16 @@ function Show-Diagnosis([string]$HookStatus, $Delta) {
     Say '     Mức 3 - hook:' 'White'
     switch ($HookStatus) {
         'patched' { Ok 'Hook báo đã patch' }
+        'nohook' {
+            Warn 'Đang chạy KHÔNG Frida (chỉ DNAT + CA hệ thống).'
+            Hint 'Event log báo lỗi TLS = app có pin cert. Khi đó cần: reFlutter (patch APK, hỗ trợ arm64),'
+            Hint 'máy Android thật đúng kiến trúc, hoặc xin bản APK có lib khớp máy ảo.'
+        }
+        'archmismatch' {
+            Bad 'App và Frida lệch kiến trúc: không spawn/attach được trên máy ảo này.'
+            Hint 'Script đã chuyển app sang chế độ không Frida.'
+        }
+        'noprocess' { Bad 'Attach hụt: app chưa kịp chạy hoặc đã thoát. Chạy lại hook.' }
         'nopattern' { Bad 'Flutter: pattern không khớp -> chạy flutter-scan (menu 7)' }
         'error' { Bad 'Frida lỗi khi spawn: xem cửa sổ frida, thử chạy lại (frida-server có thể đã chết)' }
         default { Warn "Hook: $HookStatus (xem cửa sổ frida)" }
@@ -403,10 +448,19 @@ function Show-Diagnosis([string]$HookStatus, $Delta) {
     Hint 'App báo lỗi ngay lúc mở (vd "-6 Lỗi kiểm tra phân quyền"): request đầu chạy trước khi hook xong -> KHÔNG tắt app, đăng xuất rồi đăng nhập lại.'
 }
 
+# Chay app binh thuong, khong Frida: chi dua vao DNAT + CA Burp trong system store.
+function Invoke-NoHookRun($Prof) {
+    Info 'Mở app KHÔNG dùng Frida: chỉ dựa vào DNAT + CA Burp trong system store.'
+    Hint 'Flutter và app Java đều đọc CA từ system store, nên cách này đủ khi app không pin cert.'
+    Start-AppNormally $Prof.Package
+    return 'nohook'
+}
+
 $script:StageDefs['hook'] = [pscustomobject]@{
-    Id = 'hook'; Title = '9. Frida hook + xác nhận trong Burp'; Critical = $false; RetryRunsFix = $true
-    Why = @('Mở app bằng frida (spawn) kèm script tắt kiểm tra TLS theo framework của app,',
-        'đọc log để biết đã patch chưa, theo dõi bộ đếm DNAT, rồi hỏi bạn Burp đã hiện request chưa.')
+    Id = 'hook'; Title = '9. Hook + xác nhận trong Burp'; Critical = $false; RetryRunsFix = $true
+    Why = @('Mở app kèm script tắt kiểm tra TLS theo framework của app, đọc log xem đã patch chưa,',
+        'theo dõi bộ đếm DNAT, rồi hỏi bạn Burp đã hiện request chưa.',
+        'App lệch kiến trúc (arm64 trên máy x86_64): thử spawn -> attach -> không Frida.')
     Check = {
         if ($script:HookResult) { return $script:HookResult }
         return New-Result $false 'Chưa chạy hook trong lần này'
@@ -415,41 +469,73 @@ $script:StageDefs['hook'] = [pscustomobject]@{
         $script:HookResult = $null
         if (-not $script:App) { return }
         $c = Get-CertCached
-        $scripts = @(Get-HookScripts $script:App $c)
-        if (-not $scripts.Count) { Bad 'Không có script hook (tải từ GitHub thất bại?)'; Wait-User 'Kiểm tra mạng, hoặc chép script .js vào hooks\custom\'; return }
-        Info ("Script nạp vào app: " + (($scripts | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))
         $before = Get-DnatPackets
-        $log = Start-Hook $script:App $scripts
-        $hs = Watch-HookLog $log $script:App.Hook
-        if ($hs -eq 'nopattern' -and (Confirm-Yes 'Chạy flutter-scan để tự tìm pattern cho libflutter.so này?')) {
-            if (Invoke-FlutterScan) {
-                Info 'Đã thêm pattern mới. ĐÓNG cửa sổ frida cũ rồi bấm Enter để chạy lại hook.'
-                $script:HookResult = New-Result $false 'Đã có pattern mới, cần chạy lại hook'
-                return
+        $hs = ''
+        if ($script:App.HookMode -eq 'none') {
+            $hs = Invoke-NoHookRun $script:App
+        } else {
+            $scripts = @(Get-HookScripts $script:App $c)
+            if (-not $scripts.Count) { Bad 'Không có script hook (tải từ GitHub thất bại?)'; Wait-User 'Kiểm tra mạng, hoặc chép script .js vào hooks\custom\'; return }
+            Info ("Script nạp vào app: " + (($scripts | ForEach-Object { Split-Path -Leaf $_ }) -join ', '))
+            $log = Start-Hook $script:App $scripts
+            $hs = Watch-HookLog $log $script:App.Hook
+            if ($hs -eq 'archmismatch') {
+                Warn "App chạy bằng lib $($script:App.AppAbi), còn tiến trình Frida spawn ra lại khác kiến trúc nên app crash."
+                Clear-AppNativeLibs $script:App.Package
+                if (Confirm-Yes 'Thử lại bằng chế độ attach (mở app bình thường rồi Frida bám vào tiến trình)?') {
+                    Wait-User 'ĐÓNG cửa sổ frida cũ, rồi bấm Enter'
+                    $log = Start-Hook $script:App $scripts -Attach
+                    $hs = Watch-HookLog $log $script:App.Hook
+                }
+                if (@('archmismatch', 'noprocess', 'error', 'timeout') -contains $hs) {
+                    Warn 'Không hook được app này trên máy ảo hiện tại.'
+                    Set-HookMode $script:App 'none'
+                    Clear-AppNativeLibs $script:App.Package
+                    Wait-User 'ĐÓNG cửa sổ frida (nếu còn), rồi bấm Enter để mở app ở chế độ không Frida'
+                    $hs = Invoke-NoHookRun $script:App
+                }
+            } elseif ($hs -eq 'nopattern' -and (Confirm-Yes 'Chạy flutter-scan để tự tìm pattern cho libflutter.so này?')) {
+                if (Invoke-FlutterScan) {
+                    Info 'Đã thêm pattern mới. ĐÓNG cửa sổ frida cũ rồi bấm Enter để chạy lại hook.'
+                    $script:HookResult = New-Result $false 'Đã có pattern mới, cần chạy lại hook'
+                    return
+                }
             }
         }
         $delta = Wait-Traffic $before
         $seen = Ask-YesNo 'Burp > Proxy > HTTP history đã thấy request của app (đọc được nội dung) chưa?' $false
         if ($seen) {
             $script:HookResult = New-Result $true "Hook: $hs | DNAT +$delta gói | Burp đã giải mã được"
-            Hint 'Giữ nguyên cửa sổ frida. Đóng app hoặc đóng frida thì chạy lại hook.'
+            if ($hs -eq 'nohook') { Hint 'App này không pin cert nên không cần Frida. Lần sau chạy lại là xong.' }
+            else { Hint 'Giữ nguyên cửa sổ frida. Đóng app hoặc đóng frida thì chạy lại hook.' }
         } else {
             Show-Diagnosis $hs $delta
-            $script:HookResult = New-Result $false "Chưa thấy request trong Burp (hook: $hs, DNAT +$delta)" 'Sửa theo chẩn đoán, đóng cửa sổ frida cũ, bấm Enter để chạy lại hook'
+            $script:HookResult = New-Result $false "Chưa thấy request trong Burp (hook: $hs, DNAT +$delta)" 'Sửa theo chẩn đoán, đóng cửa sổ frida cũ, bấm Enter để chạy lại'
         }
     }
     Learn = {
         $pkg = '<package>'
         if ($script:App) { $pkg = $script:App.Package }
+        if ($script:App -and $script:App.Translated) {
+            LNote "App này chạy lib $($script:App.AppAbi) qua lớp dịch ARM. Dùng frida -f (spawn) sẽ làm app crash với lỗi:"
+            LNote '  dlopen failed: "...libflutter.so" is for EM_AARCH64 (183) instead of EM_X86_64 (62)'
+            LNote 'Sau khi dính crash đó, dọn thư mục lib đã giải nén rồi mới mở lại app:'
+            L ((Get-SuPrefix) + "`"rm -rf /data/data/$pkg/app_lib`"")
+            LNote 'Thứ tự nên thử: 1) frida-server đúng kiến trúc của app  2) attach thay vì spawn  3) bỏ Frida.'
+        }
         L "adb shell am force-stop $pkg" 'đóng app để kết nối cũ không còn'
         if ($script:App -and $script:App.Hook -eq 'flutter') {
-            L "frida -U -f $pkg -l tools\hooks\flutter-tls.patched.js" 'Flutter'
+            L "frida -U -f $pkg -l tools\hooks\flutter-tls.patched.js" 'Flutter, spawn'
+            L "frida -U -n $pkg -l tools\hooks\flutter-tls.patched.js" 'Flutter, attach vào app đang chạy'
             LNote 'Đợi dòng: [+] ssl_verify_peer_cert has been patched'
         } else {
             L "frida -U -f $pkg -l config.generated.js -l native-tls-hook.js -l android-system-certificate-injection.js -l android-certificate-unpinning.js -l android-certificate-unpinning-fallback.js" 'Java/Kotlin (trong tools\hooks\httptoolkit)'
             LNote 'Đợi dòng: == Certificate unpinning completed =='
         }
+        LNote 'Không hook được thì mở app bình thường, chỉ dựa vào DNAT + CA hệ thống:'
+        L "adb shell monkey -p $pkg -c android.intent.category.LAUNCHER 1"
         L ((Get-SuPrefix) + '"iptables -t nat -L TMM_OUT -v -n -x"') 'pkts tăng khi bạn thao tác trong app'
+        L ((Get-SuPrefix) + '"ip6tables -L TMM_FLT6 -v -n -x"') 'pkts tăng = app đang đi IPv6 và bị chặn'
         LNote 'Cuối cùng: Burp > Proxy > HTTP history phải có request của app.'
     }
 }
@@ -475,7 +561,13 @@ function Invoke-Stage($S, [string]$Mode) {
         if ($r.Hint) { Hint $r.Hint }
         if ($Mode -eq 'check') { Add-Report $S.Id $S.Title 'FAIL' $r.Msg; return $false }
         $runFix = $true
+        $tries = 0
         while ($true) {
+            $tries++
+            if ($tries -gt 12) {
+                Warn 'Thử lại quá nhiều lần mà không đổi gì — bỏ qua giai đoạn này.'
+                throw 'TMM_SKIP'
+            }
             if ($runFix) { & $S.Fix }
             $r = & $S.Check
             if ($r.Ok) {

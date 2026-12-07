@@ -15,6 +15,13 @@ Chạy `.\mobile.ps1 check` để xem giai đoạn nào đang FAIL. Chi tiết l
 | Hiện tượng | Nguyên nhân | Cách sửa |
 |---|---|---|
 | DNAT pkts = 0 | UID đổi do cài lại app, máy ảo reboot, hoặc app giữ kết nối cũ | `resume`, rồi `hook` (script tự force-stop app) |
+| `Chain TMM_OUT (0 references)` | chain có rule nhưng không có gì nhảy vào | `resume`, hoặc `adb shell su -c "iptables -w -t nat -A OUTPUT -j TMM_OUT"` |
+| DNAT = 0 mà TMM_FLT6 tăng | app đi IPv6 rồi bị REJECT, không lùi về IPv4 | bỏ chặn để kiểm chứng: `ip6tables -w -F TMM_FLT6`; muốn ép IPv4 thì tắt IPv6 ở máy ảo |
+| DNAT = 0 mà TMM_FLT tăng | app đi QUIC/HTTP3 và bị chặn, không lùi về TCP | bỏ chặn: `iptables -w -F TMM_FLT`, rồi tìm cách tắt HTTP/3 phía app |
+| `Permission denied (you must be root)` ở nửa sau lệnh | PowerShell bỏ dấu `"`, phần sau `;` hoặc `\|\|` chạy bằng user shell | mỗi lệnh root một lần gọi adb, hoặc `adb shell "su -c 'lenh'"`, hoặc đẩy file `.sh` lên chạy |
+| `dlopen failed: ... is for EM_AARCH64 (183) instead of EM_X86_64 (62)` | app dùng lib arm64 trên máy x86_64, Frida spawn ở chế độ x86_64 | script tự đổi frida-server sang arm64, rồi attach, rồi chế độ không Frida |
+| App crash cả khi mở bình thường, sau khi chạy Frida | thư mục lib đã giải nén còn kẹt trạng thái sai | `adb shell su -c "rm -rf /data/data/<PKG>/app_lib"` rồi mở lại (script tự làm) |
+| Hook báo `nohook` | app ở chế độ không Frida | bình thường nếu Burp vẫn đọc được. Event log lỗi TLS = app có pin, cần reFlutter / máy thật arm64 / APK đúng kiến trúc |
 | Burp Event log: `violates HTTP protocol` | chưa bật invisible proxying | Burp > listener > Request handling > Support invisible proxying |
 | Burp Event log: `certificate_unknown` / `Remote host terminated the handshake` | app từ chối CA: hook chưa patch, hoặc CA chưa vào system store | xem log frida; với Flutter chạy `flutter-scan` |
 | Frida: `ssl_verify_peer_cert could not be located` | pattern không khớp bản libflutter.so | menu 7 (`flutter-scan`) |

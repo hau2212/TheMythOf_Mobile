@@ -78,6 +78,37 @@ function Get-HookKind([string]$Framework) {
     return 'android'
 }
 
+# Nhom kien truc: lib arm chay tren may x86 = chay qua lop dich ARM (ndk-translation).
+function Get-AbiFamily([string]$Abi) {
+    switch -Wildcard ($Abi) {
+        'arm64*' { return 'arm' }
+        'armeabi*' { return 'arm' }
+        'x86_64' { return 'x86' }
+        'x86' { return 'x86' }
+    }
+    return ''
+}
+
+# ABI ma Android thuc su chay app bang, va co phai dang chay qua lop dich khong.
+# Quan trong: ro.product.cpu.abilist tren emulator co ARM translation CO liet ke arm64-v8a,
+# nen phai so voi ro.product.cpu.abi (kien truc that cua may), khong so voi abilist.
+function Get-AbiPlan([string]$PrimaryAbi, $AppAbis) {
+    $devAbi = ''
+    if ($script:Dev) { $devAbi = $script:Dev.Abi }
+    $appAbi = $PrimaryAbi
+    if (-not $appAbi) {
+        $list = @($AppAbis)
+        if ($list -contains $devAbi) { $appAbi = $devAbi }
+        elseif ($list.Count) { $appAbi = $list[0] }
+    }
+    if (-not $appAbi) { $appAbi = $devAbi }   # app thuan Java, khong co lib native
+    $translated = $false
+    if ($appAbi -and $devAbi -and (Get-AbiFamily $appAbi) -ne (Get-AbiFamily $devAbi)) { $translated = $true }
+    $arch = Get-FridaArch $appAbi
+    if (-not $arch) { $arch = Get-FridaArch $devAbi }
+    return [pscustomobject]@{ AppAbi = $appAbi; Translated = $translated; FridaArch = $arch }
+}
+
 # Tạo hoặc cập nhật profile cho app (phân tích lại khi app đổi versionCode).
 function Update-AppProfile([string]$Pkg, [switch]$Force) {
     $uid = Get-AppUid $Pkg
@@ -96,16 +127,49 @@ function Update-AppProfile([string]$Pkg, [switch]$Force) {
     }
     $prof | Add-Member -NotePropertyName Uid -NotePropertyValue $uid -Force
     $prof | Add-Member -NotePropertyName PrimaryAbi -NotePropertyValue $dump.PrimaryAbi -Force
+    $plan = Get-AbiPlan $dump.PrimaryAbi $prof.Abis
+    $prof | Add-Member -NotePropertyName AppAbi -NotePropertyValue $plan.AppAbi -Force
+    $prof | Add-Member -NotePropertyName Translated -NotePropertyValue $plan.Translated -Force
+    $prof | Add-Member -NotePropertyName FridaArch -NotePropertyValue $plan.FridaArch -Force
+    # HookMode: 'frida' = chay Frida; 'none' = khong Frida (chi DNAT + CA he thong).
+    # Chi dat mac dinh khi chua co; gia tri da luu (vd bi ha xuong 'none' do app crash) duoc giu lai.
+    # -Force (chon lai app tu menu) = xet lai tu dau, ke ca cho app truoc do da bi ha xuong 'none'.
+    if ($Force -or -not $prof.PSObject.Properties['HookMode'] -or -not $prof.HookMode) {
+        $prof | Add-Member -NotePropertyName HookMode -NotePropertyValue 'frida' -Force
+    }
     Save-AppProfile $prof
     return $prof
+}
+
+function Set-HookMode($Prof, [string]$Mode) {
+    $Prof | Add-Member -NotePropertyName HookMode -NotePropertyValue $Mode -Force
+    Save-AppProfile $Prof
+}
+
+# Sau khi Frida spawn hong app arm64 tren may x86_64, Android con giu thu muc lib da giai nen sai.
+# Xoa di de lan mo sau app tu giai nen lai dung kien truc.
+function Clear-AppNativeLibs([string]$Pkg) {
+    Info "Dọn thư mục lib đã giải nén của $Pkg (app sẽ tự tạo lại khi mở)"
+    Adb shell am force-stop $Pkg | Out-Null
+    Invoke-Root "rm -rf /data/data/$Pkg/app_lib" | Out-Null
+    Invoke-Root "rm -rf /data/data/$Pkg/code_cache" | Out-Null
+}
+
+function Start-AppNormally([string]$Pkg) {
+    Adb shell am force-stop $Pkg | Out-Null
+    Adb shell monkey -p $Pkg -c android.intent.category.LAUNCHER 1 | Out-Null
 }
 
 function Show-AppWarnings($Prof) {
     $devAbi = ''
     if ($script:Dev) { $devAbi = $script:Dev.Abi }
-    if ($Prof.Framework -eq 'Flutter' -and $Prof.PrimaryAbi -and $devAbi -and $Prof.PrimaryAbi -ne $devAbi) {
-        Warn "App chạy bằng thư viện $($Prof.PrimaryAbi) trên máy $devAbi (qua lớp dịch ARM)."
-        Hint 'Frida không patch được libflutter.so khi app chạy qua lớp dịch ARM. Cần app có lib x86_64, hoặc dùng máy thật/emulator ARM64.'
+    if ($Prof.Translated) {
+        Warn "App dùng thư viện $($Prof.AppAbi) trên máy $devAbi — nó đang chạy qua lớp dịch ARM."
+        Hint "Frida bản $devAbi spawn app này sẽ làm app crash (dlopen từ chối lib khác kiến trúc)."
+        Hint "Script sẽ dùng frida-server bản $($Prof.FridaArch) chạy qua lớp dịch; hỏng thì tự chuyển sang chế độ không Frida."
+        if ($Prof.HookMode -eq 'none') {
+            Info 'App này đang đặt ở chế độ không Frida: chỉ DNAT + CA hệ thống (đủ dùng nếu app không pin cert).'
+        }
     }
     switch -Wildcard ($Prof.Framework) {
         'Xamarin*' { Warn 'Xamarin/.NET dùng TLS riêng (Mono/BoringSSL). Script unpinning Java có thể chưa đủ.' }

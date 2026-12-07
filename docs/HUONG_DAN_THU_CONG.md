@@ -11,6 +11,13 @@ Ký hiệu:
 
 Máy dùng Magisk thì chạy lệnh root theo dạng `adb shell su -c "..."`. Image Google APIs đã `adb root` thì bỏ `su -c`.
 
+> **Bẫy quoting trên Windows.** PowerShell bỏ dấu `"` trước khi đưa cho adb, nên
+> `adb shell su -c "lenh1 ; lenh2"` chạy `lenh1` bằng root còn `lenh2` bằng user shell —
+> `lenh2` sẽ báo `Permission denied (you must be root)`. Cùng lý do với `||` và `&&`.
+> Vì vậy: **mỗi lệnh root một lần gọi adb**, hoặc bọc hai lớp `adb shell "su -c 'lenh'"`,
+> hoặc viết nhiều lệnh vào file `.sh` rồi `adb push` lên và chạy `su -c "sh /data/local/tmp/x.sh"`
+> (đây là cách `mobile.ps1` dùng, nên nó không dính lỗi này).
+
 ## 1. Host
 
 ```powershell
@@ -139,6 +146,8 @@ frida-ps -U
 
 ## 8. iptables theo UID
 
+Viết vào file `rules.sh` (dùng LF, không CRLF) rồi đẩy lên máy ảo — cách này tránh được bẫy quoting:
+
 ```sh
 UID_APP=<UID>
 iptables -w -t nat -N TMM_OUT 2>/dev/null; iptables -w -t nat -F TMM_OUT
@@ -151,7 +160,27 @@ iptables -w -A TMM_FLT -m owner --uid-owner $UID_APP -p udp ! --dport 53 -j REJE
 ip6tables -w -N TMM_FLT6 2>/dev/null; ip6tables -w -F TMM_FLT6
 ip6tables -w -C OUTPUT -j TMM_FLT6 2>/dev/null || ip6tables -w -I OUTPUT 1 -j TMM_FLT6
 ip6tables -w -A TMM_FLT6 -m owner --uid-owner $UID_APP -p tcp -j REJECT
-iptables -w -t nat -L TMM_OUT -v -n -x        # cột pkts của dòng DNAT
+```
+
+```powershell
+adb push rules.sh /data/local/tmp/
+adb shell su -c "sh /data/local/tmp/rules.sh"
+adb shell su -c "iptables -w -t nat -L TMM_OUT -v -n -x"
+```
+
+Kết quả phải là `Chain TMM_OUT (1 references)`. Thấy `(0 references)` nghĩa là chain có rule nhưng
+không có gì nhảy vào nó — lệnh thêm jump đã thất bại, thêm lại bằng một lệnh riêng:
+
+```powershell
+adb shell su -c "iptables -w -t nat -A OUTPUT -j TMM_OUT"
+```
+
+Ba bộ đếm cần nhìn khi traffic không ra Burp:
+
+```powershell
+adb shell su -c "iptables -w -t nat -L TMM_OUT -v -n -x"    # DNAT: gói đã ép sang Burp
+adb shell su -c "iptables -w -L TMM_FLT -v -n -x"           # UDP bị chặn: app đang thử QUIC
+adb shell su -c "ip6tables -w -L TMM_FLT6 -v -n -x"         # IPv6 bị chặn: app đi IPv6
 ```
 
 ```powershell
@@ -171,6 +200,42 @@ frida -U -f <PKG> -l config.js -l native-tls-hook.js -l android/android-system-c
 
 Không đóng app sau khi hook. Nếu app báo lỗi ngay lúc mở thì đăng xuất rồi đăng nhập lại.
 Cuối cùng kiểm tra **Burp > Proxy > HTTP history**.
+
+## App arm64 chạy trên emulator x86_64
+
+Dấu hiệu: `adb shell dumpsys package <PKG> | findstr primaryCpuAbi` ra `arm64-v8a` trong khi
+`adb shell getprop ro.product.cpu.abi` ra `x86_64`. App vẫn mở được nhờ lớp dịch ARM của emulator,
+nhưng `frida -f` sẽ spawn tiến trình ở chế độ x86_64 và app crash:
+
+```
+dlopen failed: ".../libflutter.so" is for EM_AARCH64 (183) instead of EM_X86_64 (62)
+```
+
+Sau khi dính crash đó, dọn thư mục lib đã giải nén rồi mới mở lại app, nếu không app crash cả khi mở bình thường:
+
+```powershell
+adb shell am force-stop <PKG>
+adb shell su -c "rm -rf /data/data/<PKG>/app_lib"
+adb shell monkey -p <PKG> -c android.intent.category.LAUNCHER 1
+```
+
+Thứ tự nên thử:
+
+1. **frida-server đúng kiến trúc của app** (arm64), chạy qua lớp dịch. Giữ nhiều bản rồi symlink:
+
+```powershell
+adb push frida-server-<V>-android-arm64 /data/local/tmp/frida-server-arm64
+adb shell su -c "chmod 755 /data/local/tmp/frida-server-arm64"
+adb shell su -c "ln -sf /data/local/tmp/frida-server-arm64 /data/local/tmp/frida-server"
+adb shell su -c "/data/local/tmp/frida-server -D"
+frida-ps -U
+```
+
+2. **Attach thay vì spawn**: mở app bình thường rồi `frida -U -n <PKG> -l script.js`.
+3. **Bỏ Frida**: chỉ DNAT + CA Burp trong system store. Flutter đọc CA từ system store nên cách này
+   đọc được traffic khi app không pin cert — thử trước khi kết luận là hỏng.
+4. App có pin cert thật thì cần **reFlutter** (patch APK, hỗ trợ arm64/arm32), **máy Android thật**
+   đúng kiến trúc, hoặc xin bản APK có lib x86_64.
 
 ## Gỡ
 

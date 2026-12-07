@@ -60,10 +60,10 @@ Giai đoạn nào cũng chạy theo vòng: **kiểm tra → (tự sửa hoặc d
 | 3 | Root | thử `adb root`; không được thì tải **rootAVD** và patch `ramdisk.img`, cold boot, cài Magisk | không |
 | 4 | Burp | kiểm tra cổng, **thử bắt tay TLS trực tiếp** để biết invisible proxying đã bật chưa, tải CA, tính hash `<hash>.0` | - |
 | 5 | CA trong system store | inject tạm bằng tmpfs, có xử lý `/apex/com.android.conscrypt` cho Android 14+ | **có** |
-| 6 | App | chọn app / cài từ `apps\` / mở Play Store; kéo APK về để nhận diện Flutter, React Native, Xamarin, Unity, Java; kiểm tra ABI | UID đổi khi cài lại app |
-| 7 | frida-server | tải đúng version client và đúng kiến trúc, push, chạy bằng root | **có** |
+| 6 | App | chọn app / cài từ `apps\` / mở Play Store; kéo APK về để nhận diện Flutter, React Native, Xamarin, Unity, Java; xác định app chạy bằng lib kiến trúc nào | UID đổi khi cài lại app |
+| 7 | frida-server | tải đúng version client và **đúng kiến trúc mà app chạy**, push, chạy bằng root | **có** |
 | 8 | iptables | DNAT theo UID sang `10.0.2.2:8080` trong chain riêng `TMM_OUT`, chặn QUIC/IPv6, gỡ proxy hệ thống cũ | **có** |
-| 9 | Hook | spawn app bằng frida trong cửa sổ riêng, đọc log, theo dõi bộ đếm DNAT, hỏi bạn Burp đã thấy request chưa, chưa thấy thì chẩn đoán theo 3 mức | **có** |
+| 9 | Hook | spawn app bằng frida trong cửa sổ riêng, đọc log, theo dõi bộ đếm DNAT, hỏi bạn Burp đã thấy request chưa, chưa thấy thì chẩn đoán theo 3 mức (kèm bộ đếm chặn QUIC/IPv6) | **có** |
 
 ```mermaid
 flowchart LR
@@ -91,6 +91,32 @@ Cài lại app thì UID đổi, `resume` cũng tự phát hiện và sửa rule 
   - **Flutter**: script của NVISO (tải lúc chạy), chèn thêm pattern trong `hooks\flutter\extra-patterns.json`.
   - **Các loại khác**: bộ script unpinning của HTTP Toolkit (tải lúc chạy), CA của Burp được chèn sẵn vào `config.js`.
   - Script tự viết thì đặt vào `hooks\custom\` (nạp cho mọi app) hoặc `hooks\custom\<package>\` (chỉ nạp cho app đó).
+
+## App arm64 chạy trên emulator x86_64
+
+Nhiều app chỉ build lib cho `arm64-v8a`. Trên emulator x86_64 app vẫn mở được nhờ lớp dịch ARM,
+nhưng `frida -f` spawn tiến trình ở chế độ x86_64 nên app crash ngay:
+
+```
+dlopen failed: ".../libflutter.so" is for EM_AARCH64 (183) instead of EM_X86_64 (62)
+```
+
+Giai đoạn 6 nhận ra việc này (so lib của app với `ro.product.cpu.abi`, không so với `abilist`
+vì abilist có liệt kê cả arm64 nhờ lớp dịch). Sau đó script đi theo thang:
+
+1. Dùng **frida-server đúng kiến trúc của app** (arm64) chạy qua lớp dịch. Mỗi bản giữ ở
+   `/data/local/tmp/frida-server-<arch>` rồi symlink, nên đổi qua lại giữa các app không phải push lại.
+2. Chạy không được thì thử **attach** thay vì spawn (mở app bình thường rồi Frida bám vào).
+3. Vẫn không được thì chuyển app sang **chế độ không Frida**: chỉ DNAT + CA Burp trong system store.
+   Flutter đọc CA từ system store, nên cách này vẫn đọc được traffic nếu app không pin cert.
+   Lựa chọn này được ghi vào `profiles\<package>.json` (`HookMode: none`) để lần sau khỏi thử lại;
+   chọn lại app từ menu **5. App** sẽ đặt về mặc định để thử Frida lần nữa.
+
+Sau mỗi lần spawn hỏng, script tự xoá thư mục lib đã giải nén của app (`/data/data/<pkg>/app_lib`),
+nếu không app sẽ crash cả khi mở bình thường.
+
+App thật sự có pin cert thì phải đổi hướng: **reFlutter** (patch APK, hỗ trợ arm64), **máy Android thật**
+đúng kiến trúc, hoặc xin bản APK có lib x86_64.
 
 ## Flutter báo "ssl_verify_peer_cert could not be located"
 
@@ -131,7 +157,7 @@ tools\ logs\ work\ profiles\ state.json   sinh ra khi chạy (không commit)
 
 ## Tài liệu
 
-- [docs/HUONG_DAN_THU_CONG.md](docs/HUONG_DAN_THU_CONG.md): làm toàn bộ bằng tay, không cần script.
+- [docs/HUONG_DAN_THU_CONG.md](docs/HUONG_DAN_THU_CONG.md): làm toàn bộ bằng tay, không cần script (có phần bẫy quoting của PowerShell và phần app arm64).
 - [docs/LOI_THUONG_GAP.md](docs/LOI_THUONG_GAP.md): bảng lỗi, nguyên nhân và cách sửa.
 
 ## Ghi công
