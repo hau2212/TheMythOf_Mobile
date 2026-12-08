@@ -6,6 +6,13 @@
         "retval": 0,
         "note": "Dart 3.13.7 android_x64: giong pattern goc cua NVISO nhung noi long displacement cua lenh je (74 ??)"
       }
+    ],
+    "arm64": [
+      {
+        "pattern": "FE 0F 1C F8 00 B4 0C 94 13 00 40 F9 F4 03 00 AA 68 1A 40 F9 15 E9 40 F9 95 02 00 B4 96 1E 44 F9",
+        "retval": 0,
+        "note": "Dart 3.13.7 android_arm64: prologue bi machine outliner thay bang BL nen pattern goc cua NVISO khong khop; tim bang flutter_scan (ma loi 0x111/0x121/0x7d tu handshake.cc)"
+      }
     ]
   }
 }

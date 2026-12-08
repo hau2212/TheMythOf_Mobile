@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""flutter_scan.py - kiem tra pattern ssl_verify_peer_cert tren libflutter.so, va (x86_64) tu tim pattern moi.
+"""flutter_scan.py - kiem tra pattern ssl_verify_peer_cert tren libflutter.so, tu tim ham khi pattern khong khop
+(x86_64 va arm64), va (tuy chon) ghi ban lib da patch tinh de dong goi lai APK.
 
 Chi dung thu vien chuan cua Python.
 
-  python flutter_scan.py libflutter.so --js disable-flutter-tls.js [--extra extra-patterns.json] [--write]
+  python flutter_scan.py libflutter.so --js disable-flutter-tls.js [--extra extra-patterns.json] [--write] [--patch-out out.so]
 
 Ket qua:
   - Liet ke pattern nao trong script match bao nhieu lan (script Frida dung pattern dau tien co match).
@@ -198,6 +199,118 @@ def locate_x64(data, secs):
     return best, "ung vien: " + ", ".join("%#x(%d B, diem %d)" % (f[0], f[1], owners[f]) for f in sorted(owners))
 
 
+def _arm64_words(data, sec):
+    blob = data[sec["offset"]:sec["offset"] + sec["size"]]
+    n = len(blob) // 4
+    return struct.unpack("<%dI" % n, blob[:n * 4])
+
+
+def locate_arm64(data, secs):
+    """Tim ssl_verify_peer_cert tren arm64.
+    (Ham phu co the chi nap file + w0, con ma loi w1 dat o ham goi ngay truoc/sau lenh BL.)
+    Moi lan OPENSSL_PUT_ERROR trong handshake.cc: ADRP+ADD nap dia chi chuoi '...ssl/handshake.cc' va
+    MOVZ w1 (hoac w2 o BoringSSL cu) = ma loi. Ban build arm64 hay bat machine outliner: doan do bi tach ra
+    ham phu ~20 byte (adrp/add/mov w0,#0x10/mov w1,#ma/ret), ham that goi no bang BL.
+    -> Tinh tap ma loi moi ham bao ra (truc tiep + qua ham phu), roi chon ham bao SSL_R_SERVER_CERT_CHANGED
+    (0x111, chi co trong ssl_verify_peer_cert); khong co thi chon ham bao SSL_R_CERTIFICATE_VERIFY_FAILED (0x86)."""
+    targets = set()
+    for s in secs:
+        if s["flags"] & SHF_EXECINSTR or s["type"] == 8 or not s["addr"]:
+            continue
+        blob = data[s["offset"]:s["offset"] + s["size"]]
+        for m in re.finditer(rb"[\x20-\x7e]*ssl/handshake\.cc\x00", blob):
+            targets.add(s["addr"] + m.start())
+    if not targets:
+        return None, "khong thay chuoi ssl/handshake.cc"
+    pages = {t & ~0xFFF for t in targets}
+    funcs = eh_frame_funcs(data, secs)
+    if not funcs:
+        return None, "khong doc duoc .eh_frame_hdr de xac dinh ranh gioi ham"
+    code = [(s["addr"], _arm64_words(data, s)) for s in exec_ranges(data, secs)]
+
+    func_codes = {}      # (start,size) -> set(ma loi)
+    helper_codes = {}    # start -> set(ma loi)
+    for base, w in code:
+        for i, ins in enumerate(w):
+            if (ins & 0x9F000000) != 0x90000000:          # ADRP
+                continue
+            pc = base + i * 4
+            imm = (((ins >> 5) & 0x7FFFF) << 2) | ((ins >> 29) & 3)
+            if imm & (1 << 20):
+                imm -= 1 << 21
+            page = (pc & ~0xFFF) + (imm << 12)
+            if page not in pages:
+                continue
+            rd = ins & 0x1F
+            hit = False
+            for j in range(i + 1, min(i + 40, len(w))):
+                a = w[j]
+                if (a & 0xFF800000) == 0x91000000 and ((a >> 5) & 0x1F) == rd:   # ADD Xd, Xrd, #imm
+                    lo = (a >> 10) & 0xFFF
+                    if (a >> 22) & 1:
+                        lo <<= 12
+                    hit = page + lo in targets
+                    break
+            if not hit:
+                continue
+            codes = set()
+            for k in range(max(0, i - 8), min(len(w), i + 9)):
+                m = w[k]
+                if (m & 0xFFE00000) == 0x52800000 and (m & 0x1F) in (1, 2):   # MOVZ w1/w2, #imm16
+                    codes.add((m >> 5) & 0xFFFF)
+            f = owner(funcs, pc)
+            if not f:
+                continue
+            if f[1] <= 32:
+                helper_codes.setdefault(f[0], set()).update(codes)
+            else:
+                func_codes.setdefault(f, set()).update(codes)
+    if helper_codes:
+        for base, w in code:
+            for i, ins in enumerate(w):
+                if (ins & 0xFC000000) not in (0x94000000, 0x14000000):     # BL / B
+                    continue
+                off = ins & 0x3FFFFFF
+                if off & (1 << 25):
+                    off -= 1 << 26
+                tgt = base + i * 4 + (off << 2)
+                if tgt in helper_codes:
+                    f = owner(funcs, base + i * 4)
+                    if f and f[1] > 32:
+                        codes = set(helper_codes[tgt])
+                        # ham phu chi nap file (adrp/add/mov w0/ret): ma loi nam o ham goi, ngay quanh lenh BL
+                        for k in range(max(0, i - 8), min(len(w), i + 9)):
+                            m = w[k]
+                            if (m & 0xFFE00000) == 0x52800000 and (m & 0x1F) in (1, 2):
+                                codes.add((m >> 5) & 0xFFFF)
+                        func_codes.setdefault(f, set()).update(codes)
+    pick = [f for f, c in func_codes.items() if 0x111 in c]
+    if not pick:
+        pick = [f for f, c in func_codes.items() if 0x86 in c]
+    if not pick:
+        return None, "khong thay ham nao bao loi SERVER_CERT_CHANGED/CERTIFICATE_VERIFY_FAILED tu handshake.cc"
+    best = max(pick, key=lambda f: f[1])
+    return best, "ung vien: " + ", ".join("%#x(%d B, ma %s)" % (f[0], f[1], ",".join("%#x" % c for c in sorted(func_codes[f])))
+                                       for f in sorted(pick))
+
+
+# ssl_verify_peer_cert tra ve enum ssl_verify_result_t: 0 = ssl_verify_ok. Thay dau ham bang "return 0".
+RET0 = {"arm64": bytes.fromhex("e0031f2ac0035fd6"),   # mov w0, wzr ; ret
+        "x64": bytes.fromhex("31c0c3")}               # xor eax, eax ; ret
+
+
+def write_patched(data, secs, arch, start, out):
+    off = vaddr_to_off(secs, start)
+    patch = RET0[arch]
+    buf = bytearray(data)
+    old = bytes(buf[off:off + len(patch)])
+    buf[off:off + len(patch)] = patch
+    with open(out, "wb") as f:
+        f.write(buf)
+    print("[+] Da patch %s tai %#x (file offset %#x): %s -> %s" % (arch, start, off, old.hex(" "), patch.hex(" ")))
+    print("    Ghi ra: %s  (ssl_verify_peer_cert luon tra ve ssl_verify_ok)" % out)
+
+
 def make_pattern(data, secs, start):
     off = vaddr_to_off(secs, start)
     for n in (32, 40, 48, 64, 96):
@@ -213,6 +326,7 @@ def main():
     ap.add_argument("--js", help="script disable-flutter-tls.js (NVISO)")
     ap.add_argument("--extra", help="extra-patterns.json")
     ap.add_argument("--write", action="store_true", help="ghi pattern moi vao --extra")
+    ap.add_argument("--patch-out", help="ghi ban libflutter.so da patch: ssl_verify_peer_cert luon tra ve 0 (ok)")
     a = ap.parse_args()
 
     data = open(a.lib, "rb").read()
@@ -241,16 +355,23 @@ def main():
         i, hits = first
         print("[+] Script Frida se dung pattern #%d -> %s" % (i, hex(hits[0])))
         if len(hits) == 1:
-            return 0
+            if a.patch_out:
+                if pats[i - 1]["retval"] != 0:
+                    print("[!] Pattern nay tro toi ham khac (retval %d), khong dung de patch tinh; tim lai ham..." % pats[i - 1]["retval"])
+                else:
+                    write_patched(data, secs, arch, hits[0], a.patch_out)
+                    return 0
+            else:
+                return 0
         print("[!] Pattern #%d match %d cho, co the patch nham ham" % (i, len(hits)))
 
-    if arch != "x64":
-        print("[!] Khong tim duoc pattern dung. Tu dong tim ham chi ho tro x86_64 (emulator).")
+    if arch not in ("x64", "arm64"):
+        print("[!] Khong tim duoc pattern dung. Tu dong tim ham chi ho tro x86_64 va arm64.")
         print("    Voi %s: mo issue kem file libflutter.so tai github.com/NVISOsecurity/disable-flutter-tls-verification" % arch)
         return 1
 
     print("[ ] Dang tim ssl_verify_peer_cert bang cach lan theo chuoi handshake.cc ...")
-    func, why = locate_x64(data, secs)
+    func, why = (locate_x64 if arch == "x64" else locate_arm64)(data, secs)
     print("    " + why)
     if not func:
         return 1
@@ -260,6 +381,8 @@ def main():
     if not pat:
         print("[!] Khong tao duoc pattern duy nhat")
         return 1
+    if a.patch_out:
+        write_patched(data, secs, arch, start, a.patch_out)
     print("[+] Pattern moi (match dung 1 lan):")
     print("    " + pat)
     if a.write and a.extra:
