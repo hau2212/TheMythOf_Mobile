@@ -525,7 +525,8 @@ class _Burp:
 
 # ==================================================================== 9. CERT
 @stage('cert', '9. CA Burp trong system store', False,
-       ['App Java/Kotlin và Flutter đọc CA hệ thống. Android 14+ đọc CA từ /apex/com.android.conscrypt/cacerts.',
+       ['App Java/Kotlin đọc CA hệ thống (Flutter thì KHÔNG: Dart có bộ CA riêng, phải tắt kiểm tra bằng hook).',
+        'Android 14+ đọc CA từ /apex/com.android.conscrypt/cacerts.',
         'Script inject tạm bằng tmpfs (cách của HTTP Toolkit). Mất sau reboot -> resume tự làm lại.'])
 class _Cert:
     @staticmethod
@@ -645,7 +646,10 @@ class _Frida:
         s = F.server_state()
         if (not s['running'] or not s['version']) and CTX['app'] and CTX['app'].get('Translated'):
             C.warn('frida-server bản %s không chạy được trên máy ảo này (lớp dịch ARM không chạy binary arm64 từ shell).' % want)
-            C.hint('Chuyển app sang chế độ không Frida: chỉ DNAT + CA hệ thống, vẫn đọc được traffic nếu app không pin cert.')
+            C.hint('Chuyển app sang chế độ không Frida: chỉ DNAT + CA hệ thống. App Java/Kotlin không pin cert thì vẫn đọc được.')
+            if CTX['app'].get('Framework') == 'Flutter':
+                C.hint('App Flutter KHÔNG dùng CA hệ thống (Dart có bộ CA riêng): không Frida thì Burp sẽ báo lỗi TLS. '
+                       'Cách thật: patch APK, máy thật arm64, hoặc APK có lib x86_64.')
             A.set_hook_mode(CTX['app'], 'none')
 
     @staticmethod
@@ -755,8 +759,11 @@ def diagnosis(hs, delta):
     }
     if hs == 'nohook':
         C.warn('Đang chạy KHÔNG Frida (chỉ DNAT + CA hệ thống).')
-        C.hint('Event log báo lỗi TLS = app có pin cert. Khi đó cần: reFlutter (patch APK, hỗ trợ arm64),')
-        C.hint('máy Android thật đúng kiến trúc, hoặc xin bản APK có lib khớp máy ảo.')
+        if CTX['app'] and CTX['app'].get('Framework') == 'Flutter':
+            C.hint('App Flutter: Event log báo lỗi TLS là CHẮC CHẮN (Dart không tin CA hệ thống), không phải do pin cert.')
+        else:
+            C.hint('Event log báo lỗi TLS = app có pin cert.')
+        C.hint('Khi đó cần: patch APK (reFlutter, hỗ trợ arm64), máy Android thật đúng kiến trúc, hoặc xin bản APK có lib khớp máy ảo.')
     elif hs in msgs:
         msgs[hs][0](msgs[hs][1])
     else:
@@ -766,7 +773,11 @@ def diagnosis(hs, delta):
 
 def run_nohook(prof):
     C.info('Mở app KHÔNG dùng Frida: chỉ dựa vào DNAT + CA Burp trong system store.')
-    C.hint('Flutter và app Java đều đọc CA từ system store, nên cách này đủ khi app không pin cert.')
+    if prof.get('Framework') == 'Flutter':
+        C.warn('App Flutter KHÔNG dùng CA hệ thống (Dart có bộ CA riêng), nên chế độ này chỉ ép được traffic sang Burp,')
+        C.hint('Burp sẽ thấy kết nối nhưng báo lỗi TLS. Để đọc được nội dung: patch APK, máy thật arm64, hoặc APK có lib x86_64.')
+    else:
+        C.hint('App Java/Kotlin đọc CA từ system store, nên cách này đủ khi app không pin cert.')
     F.stop_old_hook()
     A.start_normally(prof['Package'])
     return 'nohook'

@@ -232,9 +232,9 @@ frida-ps -U
 ```
 
 2. **Attach thay vì spawn**: mở app bình thường rồi `frida -U -n <PKG> -l script.js`.
-3. **Bỏ Frida**: chỉ DNAT + CA Burp trong system store. Flutter đọc CA từ system store nên cách này
-   đọc được traffic khi app không pin cert — thử trước khi kết luận là hỏng.
-4. App có pin cert thật thì cần **reFlutter** (patch APK, hỗ trợ arm64/arm32), **máy Android thật**
+3. **Bỏ Frida**: chỉ DNAT + CA Burp trong system store. Chỉ đủ cho app **Java/Kotlin** không pin cert.
+   App **Flutter thì không**: Dart không dùng CA hệ thống, Burp sẽ báo lỗi TLS.
+4. App Flutter arm64, hoặc app có pin cert thật, thì cần **patch APK** (reFlutter, hỗ trợ arm64/arm32), **máy Android thật**
    đúng kiến trúc, hoặc xin bản APK có lib x86_64.
 
 ## Gỡ

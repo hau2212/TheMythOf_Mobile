@@ -117,15 +117,18 @@ vì abilist có liệt kê cả arm64 nhờ lớp dịch). Sau đó script đi t
    `/data/local/tmp/frida-server-<arch>` rồi symlink, nên đổi qua lại giữa các app không phải push lại.
 2. Chạy không được thì thử **attach** thay vì spawn (mở app bình thường rồi Frida bám vào).
 3. Vẫn không được thì chuyển app sang **chế độ không Frida**: chỉ DNAT + CA Burp trong system store.
-   Flutter đọc CA từ system store, nên cách này vẫn đọc được traffic nếu app không pin cert.
+   Cách này chỉ giải mã được app **Java/Kotlin** không pin cert. App **Flutter thì không**: Dart không dùng
+   CA hệ thống mà dùng bộ CA riêng biên dịch sẵn, nên Burp chỉ thấy kết nối kèm lỗi TLS.
    Lựa chọn này được ghi vào `profiles\<package>.json` (`HookMode: none`) để lần sau khỏi thử lại;
    chọn lại app từ menu **5. App** sẽ đặt về mặc định để thử Frida lần nữa.
 
 Sau mỗi lần spawn hỏng, script tự xoá thư mục lib đã giải nén của app (`/data/data/<pkg>/app_lib`),
 nếu không app sẽ crash cả khi mở bình thường.
 
-App thật sự có pin cert thì phải đổi hướng: **reFlutter** (patch APK, hỗ trợ arm64), **máy Android thật**
-đúng kiến trúc, hoặc xin bản APK có lib x86_64.
+Vì vậy với **app Flutter chỉ có lib arm64** trên emulator x86_64, Frida và chế độ không Frida đều không đọc được
+HTTPS. Phải đổi hướng: **patch thẳng `libflutter.so` arm64 trong APK** (reFlutter, hoặc tự patch `ssl_verify_peer_cert`
+rồi ký lại — lib đã patch chạy qua lớp dịch bình thường), **máy Android thật** arm64, hoặc xin bản APK có lib x86_64.
+App Java/Kotlin có pin cert cũng cần một trong các cách này.
 
 ## Flutter báo "ssl_verify_peer_cert could not be located"
 

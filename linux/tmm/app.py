@@ -169,7 +169,9 @@ def show_warnings(prof):
         C.hint('Frida bản %s spawn app này sẽ làm app crash (dlopen từ chối lib khác kiến trúc).' % dev_abi)
         C.hint('Script sẽ dùng frida-server bản %s chạy qua lớp dịch; hỏng thì tự chuyển sang chế độ không Frida.' % prof['FridaArch'])
         if prof.get('HookMode') == 'none':
-            C.info('App này đang đặt ở chế độ không Frida: chỉ DNAT + CA hệ thống (đủ dùng nếu app không pin cert).')
+            C.info('App này đang đặt ở chế độ không Frida: chỉ DNAT + CA hệ thống.')
+            if prof.get('Framework') == 'Flutter':
+                C.warn('Flutter không dùng CA hệ thống: chế độ này không giải mã được HTTPS của app.')
     fw = prof.get('Framework', '')
     if fw.startswith('Xamarin'):
         C.warn('Xamarin/.NET dùng TLS riêng (Mono/BoringSSL). Script unpinning Java có thể chưa đủ.')

@@ -168,7 +168,8 @@ function Show-AppWarnings($Prof) {
         Hint "Frida bản $devAbi spawn app này sẽ làm app crash (dlopen từ chối lib khác kiến trúc)."
         Hint "Script sẽ dùng frida-server bản $($Prof.FridaArch) chạy qua lớp dịch; hỏng thì tự chuyển sang chế độ không Frida."
         if ($Prof.HookMode -eq 'none') {
-            Info 'App này đang đặt ở chế độ không Frida: chỉ DNAT + CA hệ thống (đủ dùng nếu app không pin cert).'
+            Info 'App này đang đặt ở chế độ không Frida: chỉ DNAT + CA hệ thống.'
+            if ($Prof.Framework -eq 'Flutter') { Warn 'Flutter không dùng CA hệ thống: chế độ này không giải mã được HTTPS của app.' }
         }
     }
     switch -Wildcard ($Prof.Framework) {
