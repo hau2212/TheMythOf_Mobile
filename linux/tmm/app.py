@@ -140,6 +140,10 @@ def update_profile(pkg, force=False):
     # -force (chọn lại app từ menu) = xét lại từ đầu.
     if force or not prof.get('HookMode'):
         prof['HookMode'] = 'frida'
+    # Flutter chỉ có lib ARM trên máy x86: libflutter.so nạp qua lớp dịch ARM (linker riêng), Frida bản máy không
+    # thấy/hook được, spawn thì làm app crash. Không thử Frida nữa, khỏi làm app crash.
+    if prof.get('Framework') == 'Flutter' and prof.get('Translated'):
+        prof['HookMode'] = 'none'
     save_profile(prof)
     return prof
 
@@ -164,6 +168,13 @@ def start_normally(pkg):
 
 def show_warnings(prof):
     dev_abi = (D.S['dev'] or {}).get('abi', '')
+    if prof.get('Translated') and prof.get('Framework') == 'Flutter':
+        C.bad('App Flutter chỉ có lib %s, máy ảo là %s: app chạy qua lớp dịch ARM.' % (prof['AppAbi'], dev_abi))
+        C.hint('Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.')
+        C.hint('Chế độ không Frida cũng không giải mã được: Dart không dùng CA hệ thống.')
+        C.hint('Script sẽ chỉ ép traffic sang Burp (để bạn thấy host/kết nối) và KHÔNG chạy Frida.')
+        C.hint('Để đọc được HTTPS: xin bản APK có lib x86_64 (hoặc universal), patch libflutter.so arm64 trong APK, hoặc dùng máy thật arm64.')
+        return
     if prof.get('Translated'):
         C.warn('App dùng thư viện %s trên máy %s — nó đang chạy qua lớp dịch ARM.' % (prof['AppAbi'], dev_abi))
         C.hint('Frida bản %s spawn app này sẽ làm app crash (dlopen từ chối lib khác kiến trúc).' % dev_abi)

@@ -137,6 +137,11 @@ function Update-AppProfile([string]$Pkg, [switch]$Force) {
     if ($Force -or -not $prof.PSObject.Properties['HookMode'] -or -not $prof.HookMode) {
         $prof | Add-Member -NotePropertyName HookMode -NotePropertyValue 'frida' -Force
     }
+    # Flutter chi co lib ARM tren may x86: libflutter.so nap qua lop dich ARM (linker rieng), Frida ban may khong
+    # thay/hook duoc, spawn thi lam app crash. Khong thu Frida nua, khoi lam app crash.
+    if ($prof.Framework -eq 'Flutter' -and $plan.Translated) {
+        $prof | Add-Member -NotePropertyName HookMode -NotePropertyValue 'none' -Force
+    }
     Save-AppProfile $prof
     return $prof
 }
@@ -163,6 +168,14 @@ function Start-AppNormally([string]$Pkg) {
 function Show-AppWarnings($Prof) {
     $devAbi = ''
     if ($script:Dev) { $devAbi = $script:Dev.Abi }
+    if ($Prof.Translated -and $Prof.Framework -eq 'Flutter') {
+        Bad "App Flutter chỉ có lib $($Prof.AppAbi), máy ảo là ${devAbi}: app chạy qua lớp dịch ARM."
+        Hint 'Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.'
+        Hint 'Chế độ không Frida cũng không giải mã được: Dart không dùng CA hệ thống.'
+        Hint 'Script sẽ chỉ ép traffic sang Burp (để bạn thấy host/kết nối) và KHÔNG chạy Frida.'
+        Hint 'Để đọc được HTTPS: xin bản APK có lib x86_64 (hoặc universal), patch libflutter.so arm64 trong APK, hoặc dùng máy thật arm64.'
+        return
+    }
     if ($Prof.Translated) {
         Warn "App dùng thư viện $($Prof.AppAbi) trên máy $devAbi — nó đang chạy qua lớp dịch ARM."
         Hint "Frida bản $devAbi spawn app này sẽ làm app crash (dlopen từ chối lib khác kiến trúc)."
