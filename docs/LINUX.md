@@ -75,6 +75,8 @@ Muốn tạo thêm máy ảo hoặc đổi máy: `./start.sh avd`.
 ./start.sh app             chọn / cài app khác
 ./start.sh hook            chạy hook
 ./start.sh flutter-scan    tìm pattern libflutter.so
+./start.sh patch-apk       patch libflutter.so trong APK (Flutter mà Frida không hook được), cài bản patch
+./start.sh unpatch-apk     cài lại bản gốc đã lưu lúc patch
 ./start.sh clean           gỡ iptables, tắt frida
 ./start.sh prefetch        tải trước frida-server, rootAVD, script hook
 
@@ -109,7 +111,22 @@ Tắt cả máy Linux thì sau khi mở lại: `./start.sh resume` — nó bật
 | Emulator mở rồi tắt ngay | thiếu RAM / GPU | xem `logs/emulator-<tên>.log`; thử `EmulatorArgs` thêm `-gpu swiftshader_indirect` trong `config.json` |
 | Không mở được cửa sổ log frida | không có màn hình / không có terminal quen | dùng `tail -f logs/frida-*.log`, hoặc đặt `"HookTerminal": false` |
 
-Các lỗi về Burp, iptables, Flutter, app arm64: xem [LOI_THUONG_GAP.md](LOI_THUONG_GAP.md) (giống bản Windows).
+Các lỗi về Burp, iptables, Flutter, app arm64, patch-apk: xem [LOI_THUONG_GAP.md](LOI_THUONG_GAP.md) (giống bản Windows).
+
+## patch-apk
+
+Giống bản Windows (xem phần *patch-apk* trong README): menu **12. Patch-apk** / **13. Unpatch-apk**, hoặc trả lời `y` khi
+giai đoạn hook đề nghị. Java lấy từ `jbr` của Android Studio (giai đoạn 2), `apksigner.jar` lấy từ
+`~/Android/Sdk/build-tools/<ver>/lib/`; thiếu thì script cài `build-tools;35.0.0` bằng sdkmanager. Lệnh làm tay:
+
+```bash
+python3 helpers/patch_apk.py --abi arm64-v8a --out work/patched \
+  --java ~/android-studio/jbr/bin/java --keytool ~/android-studio/jbr/bin/keytool \
+  --apksigner ~/Android/Sdk/build-tools/35.0.0/lib/apksigner.jar \
+  --keystore tools/tmm-patch.keystore --extra hooks/flutter/extra-patterns.json work/apps/<PKG>/original-*/*.apk
+adb uninstall <PKG>                                   # MẤT dữ liệu app
+adb install-multiple -g --abi arm64-v8a work/patched/*.apk
+```
 
 ## Làm tay toàn bộ (không dùng script)
 

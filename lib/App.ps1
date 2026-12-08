@@ -19,8 +19,10 @@ function Get-AppUid([string]$Pkg) {
 
 function Get-AppDumpInfo([string]$Pkg) {
     $txt = (AdbQ shell dumpsys package $Pkg) -join "`n"
-    $info = [pscustomobject]@{ VersionName = ''; VersionCode = ''; PrimaryAbi = '' }
+    $info = [pscustomobject]@{ VersionName = ''; VersionCode = ''; PrimaryAbi = ''; Signature = '' }
     if ($txt -match 'versionName=(\S+)') { $info.VersionName = $Matches[1] }
+    # signatures:[e8cbe5d6] = ma bam chung chi ky: doi khi cai ban patch / cai lai ban goc
+    if ($txt -match 'signatures:\[([0-9a-fA-F, ]+)\]') { $info.Signature = $Matches[1] }
     if ($txt -match 'versionCode=(\d+)') { $info.VersionCode = $Matches[1] }
     if ($txt -match 'primaryCpuAbi=(\S+)') { $info.PrimaryAbi = $Matches[1] }
     return $info
@@ -150,6 +152,10 @@ function Update-AppProfile([string]$Pkg, [switch]$Force) {
     if (-not $uid) { return $null }
     $dump = Get-AppDumpInfo $Pkg
     $prof = Get-AppProfile $Pkg
+    # Ban patch (patch-apk): con dung chu ky luc patch thi giu; chu ky doi = app da duoc cai lai -> bo.
+    $patched = $null
+    if ($prof -and $prof.PSObject.Properties['Patched'] -and $prof.Patched) { $patched = $prof.Patched }
+    if ($patched -and $patched.Signature -and $dump.Signature -and $patched.Signature -ne $dump.Signature) { $patched = $null }
     if ($Force -or -not $prof -or "$($prof.VersionCode)" -ne "$($dump.VersionCode)" -or -not $prof.PSObject.Properties['EngineAbis']) {
         Info "Phân tích $Pkg (kéo APK về work\apps\$Pkg\ ...)"
         $apks = Get-AppApks $Pkg
@@ -162,6 +168,9 @@ function Update-AppProfile([string]$Pkg, [switch]$Force) {
     }
     $prof | Add-Member -NotePropertyName Uid -NotePropertyValue $uid -Force
     $prof | Add-Member -NotePropertyName PrimaryAbi -NotePropertyValue $dump.PrimaryAbi -Force
+    $prof | Add-Member -NotePropertyName Signature -NotePropertyValue $dump.Signature -Force
+    if ($patched) { $prof | Add-Member -NotePropertyName Patched -NotePropertyValue $patched -Force }
+    elseif ($prof.PSObject.Properties['Patched']) { $prof.PSObject.Properties.Remove('Patched') }
     $plan = Get-AbiPlan $dump.PrimaryAbi $prof.Abis $prof.EngineAbis
     $prof | Add-Member -NotePropertyName LibMismatch -NotePropertyValue $plan.LibMismatch -Force
     $prof | Add-Member -NotePropertyName FixAbi -NotePropertyValue $plan.FixAbi -Force
@@ -176,7 +185,8 @@ function Update-AppProfile([string]$Pkg, [switch]$Force) {
     }
     # Flutter chi co lib ARM tren may x86: libflutter.so nap qua lop dich ARM (linker rieng), Frida ban may khong
     # thay/hook duoc, spawn thi lam app crash. Khong thu Frida nua, khoi lam app crash.
-    if ($prof.Framework -eq 'Flutter' -and $plan.Translated) {
+    # Ban patch: libflutter.so da bo kiem tra chung chi, khong can (va khong duoc) chay Frida.
+    if (($prof.Framework -eq 'Flutter' -and $plan.Translated) -or $patched) {
         $prof | Add-Member -NotePropertyName HookMode -NotePropertyValue 'none' -Force
     }
     Save-AppProfile $prof
@@ -205,6 +215,11 @@ function Start-AppNormally([string]$Pkg) {
 function Show-AppWarnings($Prof) {
     $devAbi = ''
     if ($script:Dev) { $devAbi = $script:Dev.Abi }
+    if ($Prof.PSObject.Properties['Patched'] -and $Prof.Patched) {
+        Ok "App đang cài là bản patch (patch-apk $($Prof.Patched.Abi), ssl_verify_peer_cert tại $($Prof.Patched.Addr)): không cần Frida."
+        Hint 'Chỉ cần DNAT ép traffic sang Burp. Muốn về bản gốc: menu Unpatch-apk (hoặc Start.cmd unpatch-apk).'
+        return
+    }
     if ($Prof.LibMismatch) {
         Bad "Android đang chạy app bằng $($Prof.PrimaryAbi), nhưng libflutter.so chỉ có bản $(@($Prof.EngineAbis) -join ', ')."
         Hint 'App sẽ crash ngay khi mở (kể cả không có Frida): dlopen ... is for EM_AARCH64 instead of EM_X86_64.'
@@ -217,7 +232,8 @@ function Show-AppWarnings($Prof) {
         Hint 'Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.'
         Hint 'Chế độ không Frida cũng không giải mã được: Dart không dùng CA hệ thống.'
         Hint 'Script sẽ chỉ ép traffic sang Burp (để bạn thấy host/kết nối) và KHÔNG chạy Frida.'
-        Hint 'Để đọc được HTTPS: xin bản APK có lib x86_64 (hoặc universal), patch libflutter.so arm64 trong APK, hoặc dùng máy thật arm64.'
+        Hint 'Để đọc được HTTPS: chạy Patch-apk (menu 10 / Start.cmd patch-apk) - patch libflutter.so arm64 trong APK,'
+        Hint 'hoặc xin bản APK có lib x86_64 (universal), hoặc dùng máy Android thật arm64.'
         return
     }
     if ($Prof.Translated) {

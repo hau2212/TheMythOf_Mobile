@@ -234,8 +234,54 @@ frida-ps -U
 2. **Attach thay vì spawn**: mở app bình thường rồi `frida -U -n <PKG> -l script.js`.
 3. **Bỏ Frida**: chỉ DNAT + CA Burp trong system store. Chỉ đủ cho app **Java/Kotlin** không pin cert.
    App **Flutter thì không**: Dart không dùng CA hệ thống, Burp sẽ báo lỗi TLS.
-4. App Flutter arm64, hoặc app có pin cert thật, thì cần **patch APK** (reFlutter, hỗ trợ arm64/arm32), **máy Android thật**
+4. App Flutter arm64, hoặc app có pin cert thật, thì cần **patch APK** (mục dưới), **máy Android thật**
    đúng kiến trúc, hoặc xin bản APK có lib x86_64.
+
+## patch-apk bằng tay
+
+Patch tĩnh `ssl_verify_peer_cert` trong `libflutter.so`, đóng gói lại, ký lại, cài lại. Cần Python 3, Java 17+
+(Android Studio có sẵn ở `C:\Program Files\Android\Android Studio\jbr`) và Android SDK Build-Tools
+(`%LOCALAPPDATA%\Android\Sdk\build-tools\<ver>\`).
+
+```powershell
+# 1. Kéo mọi APK của app về (base + split)
+adb shell pm path <PKG>
+mkdir work\orig; adb pull /data/app/.../base.apk work\orig\   # lặp lại cho từng dòng pm path
+
+# 2. Xem libflutter.so có cho ABI nào (lib/x86_64 có thể chỉ chứa lib plugin, KHÔNG có libflutter.so)
+tar -tf work\orig\base.apk | findstr libflutter.so
+
+# 3. Patch + đóng gói + ký (script tự tạo keystore nếu chưa có, in từng lệnh keytool/apksigner nó chạy)
+$J = "C:\Program Files\Android\Android Studio\jbr\bin"
+$BT = "$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0"
+python helpers\patch_apk.py --abi arm64-v8a --out work\patched `
+  --java "$J\java.exe" --keytool "$J\keytool.exe" --apksigner "$BT\lib\apksigner.jar" `
+  --keystore tools\tmm-patch.keystore --extra hooks\flutter\extra-patterns.json (Get-ChildItem work\orig\*.apk).FullName
+
+# 4. Gỡ bản gốc (MẤT dữ liệu app) rồi cài bản patch, ép ABI
+adb uninstall <PKG>
+adb install-multiple -g --abi arm64-v8a (Get-ChildItem work\patched\*.apk).FullName
+
+# 5. UID đổi sau khi cài lại -> đặt lại iptables (mục 8) với UID mới, rồi mở app bình thường (không Frida)
+adb shell pm list packages -U <PKG>
+adb shell monkey -p <PKG> -c android.intent.category.LAUNCHER 1
+```
+
+`patch_apk.py` làm gì, nếu muốn tự làm từng bước:
+
+1. Tìm đầu hàm `ssl_verify_peer_cert`: `python helpers\flutter_scan.py libflutter.so --extra hooks\flutter\extra-patterns.json`
+   (in ra địa chỉ). `--patch-out libflutter.patched.so` ghi luôn bản đã patch.
+2. Ghi đè đầu hàm bằng `return 0`: arm64 `E0 03 1F 2A C0 03 5F D6` (`mov w0, wzr ; ret`),
+   x86_64 `31 C0 C3` (`xor eax, eax ; ret`). Hàm trả về `ssl_verify_result_t`, `0` = `ssl_verify_ok`.
+3. Thay `lib/<abi>/libflutter.so` trong APK; xoá `META-INF/*.SF`, `*.RSA`, `MANIFEST.MF`.
+   `.so` và `resources.arsc` phải để **không nén** (stored) và căn lề: `zipalign -f -P 16 4 in.apk out.apk`.
+4. Ký **tất cả** APK cùng một khoá:
+   `java -jar apksigner.jar sign --ks tmm-patch.keystore --ks-key-alias tmmpatch out.apk`, kiểm tra bằng `apksigner verify --print-certs`.
+
+Về bản gốc: `adb uninstall <PKG>` rồi `adb install-multiple -g --abi arm64-v8a` các APK trong `work\orig\`
+(bỏ `split_config.x86_64.apk` nếu có).
+
+Ghi trong báo cáo: kiểm thử trên bản đã đóng gói lại và ký lại (OWASP MASTG-TECH-0026). App có anti-tamper có thể không chạy.
 
 ## Gỡ
 

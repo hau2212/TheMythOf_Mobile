@@ -45,6 +45,8 @@ Chỉ có những việc sau là bạn phải làm tay, và script sẽ dừng l
 .\mobile.ps1 app             chọn / cài app khác (mỗi app có profile riêng)
 .\mobile.ps1 hook            chạy Frida vào app đang chọn
 .\mobile.ps1 flutter-scan    tự tìm pattern mới khi Flutter báo "could not be located"
+.\mobile.ps1 patch-apk       patch libflutter.so trong APK (app Flutter mà Frida không hook được), cài bản patch
+.\mobile.ps1 unpatch-apk     cài lại bản gốc đã lưu lúc patch
 .\mobile.ps1 clean           gỡ iptables, tắt frida-server, gỡ proxy hệ thống
 .\mobile.ps1 prefetch        tải trước mọi công cụ (để dùng khi không có mạng)
 .\mobile.ps1 update-hooks    tải lại script hook mới nhất
@@ -126,21 +128,67 @@ Sau mỗi lần spawn hỏng, script tự xoá thư mục lib đã giải nén c
 nếu không app sẽ crash cả khi mở bình thường.
 
 Vì vậy với **app Flutter chỉ có lib arm64** trên emulator x86_64, Frida và chế độ không Frida đều không đọc được
-HTTPS. Phải đổi hướng: **patch thẳng `libflutter.so` arm64 trong APK** (reFlutter, hoặc tự patch `ssl_verify_peer_cert`
-rồi ký lại — lib đã patch chạy qua lớp dịch bình thường), **máy Android thật** arm64, hoặc xin bản APK có lib x86_64.
-App Java/Kotlin có pin cert cũng cần một trong các cách này.
+HTTPS. Script sẽ đề nghị **patch-apk** (phần dưới). Cách khác: **máy Android thật** arm64, hoặc xin bản APK có lib x86_64.
+
+### APK có thư mục `lib/x86_64/` nhưng app vẫn crash
+
+Có thư mục `x86_64` chưa chắc là có bản x86_64 của Flutter. Nhiều bản build chỉ có **lib của plugin** trong `lib/x86_64/`
+(sqlite, datastore...), còn `libflutter.so` + `libapp.so` chỉ có trong `lib/arm64-v8a/`. Android thấy `lib/x86_64/` nên chọn
+`primaryCpuAbi=x86_64`, rồi Flutter không tìm thấy `libflutter.so` bản x86_64 và crash ngay khi mở, kể cả không có Frida.
+Xem bên trong từng thư mục:
+
+```powershell
+Get-ChildItem -Recurse lib -Filter *.so | Select-Object @{n='ABI';e={$_.Directory.Name}}, Name, Length | Sort-Object ABI, Name
+```
+
+Giai đoạn 6 nhận ra trường hợp này (`LibMismatch`) và đề nghị cài đè với `--abi arm64-v8a` (giữ dữ liệu).
+Sau đó app chạy qua lớp dịch ARM, tức là quay về trường hợp ở trên: Frida không hook được, nên dùng patch-apk.
+
+## patch-apk: patch tĩnh libflutter.so
+
+Dùng khi Frida không hook được app Flutter (điển hình: app chỉ có `libflutter.so` arm64 trên emulator x86_64).
+Chạy **10. Patch-apk** (`.\mobile.ps1 patch-apk`), hoặc trả lời `y` khi giai đoạn hook đề nghị. Script sẽ:
+
+1. Kéo APK của app về, **lưu bản gốc** vào `work\apps\<pkg>\original-<versionCode>\`.
+2. `helpers\patch_apk.py` lấy `lib/<abi>/libflutter.so`, tìm hàm `ssl_verify_peer_cert` của BoringSSL
+   (pattern NVISO / `extra-patterns.json`, không khớp thì tự lần theo chuỗi `ssl/handshake.cc` như flutter-scan),
+   rồi thay đầu hàm bằng `return 0` (= `ssl_verify_ok`):
+   arm64 `mov w0, wzr ; ret` (8 byte), x86_64 `xor eax, eax ; ret` (3 byte).
+   Flutter khi đó chấp nhận mọi chứng chỉ, kể cả chứng chỉ Burp tự ký.
+3. Đóng gói lại từng APK (base + split): bỏ chữ ký cũ, bỏ lib của ABI khác, giữ kiểu nén, căn lề file không nén
+   (4 byte, `.so` 16 KB). Ký lại **tất cả** APK bằng cùng một khoá (`tools\tmm-patch.keystore`, tự tạo) bằng `apksigner`
+   trong Android SDK Build-Tools, rồi `apksigner verify`.
+4. Hỏi bạn rồi mới **gỡ app gốc** (chữ ký khác nên không cài đè được: **mất dữ liệu app**), cài bản patch với `--abi`,
+   đặt lại iptables cho UID mới. App đánh dấu `Patched` trong `profiles\<pkg>.json`: không chạy Frida nữa, chỉ cần DNAT.
+
+ABI được chọn: bản đúng kiến trúc máy ảo nếu APK có `libflutter.so` cho nó, không thì `arm64-v8a`.
+Hỗ trợ `arm64-v8a` và `x86_64` (chưa hỗ trợ `armeabi-v7a`). Cần Java 17+ (có sẵn trong Android Studio, thư mục `jbr`)
+và Build-Tools (thiếu thì script cài `build-tools;35.0.0` bằng sdkmanager hoặc chỉ bạn tick trong SDK Manager).
+
+Về bản gốc: **11. Unpatch-apk** (`.\mobile.ps1 unpatch-apk`), cũng phải gỡ bản patch trước.
+
+Giới hạn, nên biết trước:
+- **Đây là đóng gói lại (repackaging)**, kỹ thuật chuẩn trong kiểm thử mobile (OWASP MASTG-TECH-0026; reFlutter,
+  objection `patchapk` cũng làm vậy). Ghi rõ trong báo cáo là kiểm thử trên bản đã patch, ký lại.
+- App có kiểm tra chữ ký / chống sửa đổi (anti-tamper, Play Integrity) có thể tự thoát hoặc từ chối đăng nhập.
+- Chỉ bỏ kiểm tra TLS của **Dart**. Request đi qua Java (WebView, Firebase, plugin dùng OkHttp/Cronet) vẫn dùng CA hệ thống
+  (giai đoạn 5 đã cài CA Burp vào đó); pin ở tầng Java thì vẫn cần hook Java.
+- App Flutter có pin riêng ở tầng Dart (so khớp fingerprint trong `badCertificateCallback`...) thì cần xem thêm.
+
+Làm tay từng lệnh: xem [docs/HUONG_DAN_THU_CONG.md](docs/HUONG_DAN_THU_CONG.md), mục *patch-apk*.
 
 ## Flutter báo "ssl_verify_peer_cert could not be located"
 
 Nghĩa là pattern của NVISO không khớp với bản `libflutter.so` của app. Chạy **7. Flutter-scan**:
 1. Script lấy `libflutter.so` từ APK và thử mọi pattern (in ra pattern nào khớp, khớp bao nhiêu lần).
-2. Nếu không pattern nào khớp và lib là **x86_64**, `helpers\flutter_scan.py` tự tìm `ssl_verify_peer_cert`. Nó lần theo chuỗi `ssl/handshake.cc`
+2. Nếu không pattern nào khớp và lib là **x86_64** hoặc **arm64**, `helpers\flutter_scan.py` tự tìm `ssl_verify_peer_cert`. Nó lần theo chuỗi `ssl/handshake.cc`
    kết hợp mã lỗi `SSL_R_SERVER_CERT_CHANGED` / `SSL_R_CERTIFICATE_VERIFY_FAILED`, rồi dùng bảng `.eh_frame_hdr` để tìm đầu hàm.
    Sau đó nó sinh một pattern chỉ khớp đúng 1 chỗ và ghi vào `extra-patterns.json`.
    Cách này đã thử trên 14 mẫu x64 của NVISO và trên lib Dart 3.13.7: lần nào cũng ra đúng hàm.
 3. Chạy lại hook.
 
-Với lib arm64/arm thì script chỉ kiểm tra được pattern có sẵn, không tự tìm hàm.
+Lib **arm64** cũng tự tìm được: lần theo các hàm phụ báo lỗi (machine outliner) và mã lỗi `0x111` (SERVER_CERT_CHANGED).
+Lib `armeabi-v7a` thì chỉ kiểm tra được pattern có sẵn.
 
 ## Cấu hình (`config.json`)
 
@@ -159,8 +207,9 @@ Với lib arm64/arm thì script chỉ kiểm tra được pattern có sẵn, kh�
 start.sh, linux/             bản Linux (linux/mobile.py + linux/tmm/*.py)
 Start.cmd, mobile.ps1        bản Windows: menu + lệnh
 config.json                  cấu hình
-lib\                         Common, Device (adb/root/rootAVD), Burp (CA), App, Frida, Redirect (iptables), Stages
+lib\                         Common, Device (adb/root/rootAVD), Burp (CA), App, Frida, Redirect (iptables), Patch (patch-apk), Stages
 helpers\flutter_scan.py      kiểm tra/tìm pattern libflutter.so (chỉ dùng thư viện chuẩn Python)
+helpers\patch_apk.py         patch-apk: patch libflutter.so, đóng gói + ký lại APK (dùng chung Windows/Linux)
 hooks\flutter\extra-patterns.json   pattern Flutter bổ sung
 hooks\custom\                script Frida của bạn
 apps\                        thả .apk/.apks/.xapk vào đây

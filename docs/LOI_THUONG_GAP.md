@@ -21,7 +21,7 @@ Chạy `.\mobile.ps1 check` để xem giai đoạn nào đang FAIL. Chi tiết l
 | `Permission denied (you must be root)` ở nửa sau lệnh | PowerShell bỏ dấu `"`, phần sau `;` hoặc `\|\|` chạy bằng user shell | mỗi lệnh root một lần gọi adb, hoặc `adb shell "su -c 'lenh'"`, hoặc đẩy file `.sh` lên chạy |
 | `dlopen failed: ... is for EM_AARCH64 (183) instead of EM_X86_64 (62)` | app dùng lib arm64 trên máy x86_64, Frida spawn ở chế độ x86_64 | script tự đổi frida-server sang arm64, rồi attach, rồi chế độ không Frida |
 | App crash cả khi mở bình thường, sau khi chạy Frida | thư mục lib đã giải nén còn kẹt trạng thái sai | `adb shell su -c "rm -rf /data/data/<PKG>/app_lib"` rồi mở lại (script tự làm) |
-| Hook báo `nohook` | app ở chế độ không Frida | bình thường nếu Burp vẫn đọc được. Event log lỗi TLS = app có pin, cần reFlutter / máy thật arm64 / APK đúng kiến trúc |
+| Hook báo `nohook` | app ở chế độ không Frida | bình thường nếu Burp vẫn đọc được. App Flutter: chạy patch-apk. App Java có pin: máy thật arm64 / APK đúng kiến trúc |
 | Burp Event log: `violates HTTP protocol` | chưa bật invisible proxying | Burp > listener > Request handling > Support invisible proxying |
 | Burp Event log: `certificate_unknown` / `Remote host terminated the handshake` | app từ chối CA: hook chưa patch, hoặc CA chưa vào system store | xem log frida; với Flutter chạy `flutter-scan` |
 | Frida: `ssl_verify_peer_cert could not be located` | pattern không khớp bản libflutter.so | menu 7 (`flutter-scan`) |
@@ -35,7 +35,14 @@ Chạy `.\mobile.ps1 check` để xem giai đoạn nào đang FAIL. Chi tiết l
 | `Unauthorized` trong `adb devices` | chưa chấp nhận RSA key | bấm Allow trên máy |
 | Script không chạy: `running scripts is disabled` | Execution Policy | dùng `Start.cmd` (đã có `-ExecutionPolicy Bypass`) |
 | Chữ tiếng Việt bị lỗi font | console cũ | dùng Windows Terminal; `Start.cmd` đã đặt `chcp 65001` |
-| App Flutter chỉ có thư viện arm64 | emulator x86_64 chạy app qua lớp dịch ARM | tìm bản APK có x86_64, hoặc dùng máy thật / emulator ARM64 |
+| App Flutter chỉ có thư viện arm64 | emulator x86_64 chạy app qua lớp dịch ARM | patch-apk (menu 10 Windows / 12 Linux), hoặc bản APK có x86_64, hoặc máy thật |
+| Có `lib/x86_64/` mà app Flutter vẫn crash khi mở | thư mục đó chỉ có lib plugin, không có `libflutter.so`; Android vẫn chọn x86_64 | giai đoạn app tự cài đè `--abi arm64-v8a`; rồi patch-apk |
+| patch-apk: `Thiếu apksigner.jar` | chưa cài Android SDK Build-Tools | SDK Manager > SDK Tools > Android SDK Build-Tools (script tự hỏi cài bằng sdkmanager) |
+| patch-apk: `Khong tim duoc ssl_verify_peer_cert` | bản libflutter.so lạ | gửi file `libflutter.so` (trong `work/apps/<pkg>/`) để thêm pattern |
+| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | cài bản patch đè bản gốc (khác chữ ký) | phải `adb uninstall <PKG>` trước (script tự làm, có hỏi) |
+| `INSTALL_PARSE_FAILED_NO_CERTIFICATES` | APK chưa ký / ký thiếu split | ký lại **tất cả** APK cùng một khoá; script cài lại bản gốc nếu cài bản patch lỗi |
+| Bản patch mở ra tự thoát / báo bị sửa đổi | app có anti-tamper / kiểm tra chữ ký | unpatch-apk về bản gốc; cần bypass kiểm tra chữ ký (ngoài phạm vi script) hoặc máy thật arm64 |
+| Bản patch: Burp vẫn báo lỗi TLS ở vài host | request đó đi qua Java (Firebase, WebView), không qua Dart | kiểm tra CA Burp trong system store (giai đoạn cert); pin Java thì cần hook Java |
 
 ## Sau khi tắt/mở máy ảo
 

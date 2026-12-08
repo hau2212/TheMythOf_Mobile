@@ -31,8 +31,9 @@ def dump_info(pkg):
     txt = '\n'.join(D.adbq('shell', 'dumpsys', 'package', pkg))
     g = lambda rx: (re.search(rx, txt).group(1) if re.search(rx, txt) else '')  # noqa: E731
     abi = g(r'primaryCpuAbi=(\S+)')
+    # signatures:[e8cbe5d6] = mã băm chứng chỉ ký: đổi khi cài bản patch / cài lại bản gốc
     return {'version_name': g(r'versionName=(\S+)'), 'version_code': g(r'versionCode=(\d+)'),
-            'primary_abi': '' if abi == 'null' else abi}
+            'primary_abi': '' if abi == 'null' else abi, 'signature': g(r'signatures:\[([0-9a-fA-F, ]+)\]')}
 
 
 def profile_path(pkg):
@@ -159,6 +160,10 @@ def update_profile(pkg, force=False):
         return None
     di = dump_info(pkg)
     prof = load_profile(pkg)
+    # Bản patch (patch-apk): còn đúng chữ ký lúc patch thì giữ; chữ ký đổi = app đã được cài lại -> bỏ.
+    patched = (prof or {}).get('Patched')
+    if patched and patched.get('Signature') and di['signature'] and patched['Signature'] != di['signature']:
+        patched = None
     if force or not prof or str(prof.get('VersionCode')) != str(di['version_code']) or 'EngineAbis' not in prof:
         C.info('Phân tích %s (kéo APK về work/apps/%s/ ...)' % (pkg, pkg))
         fw, abis, engine = detect_framework(pull_apks(pkg))
@@ -167,6 +172,11 @@ def update_profile(pkg, force=False):
                 'Analyzed': time.strftime('%Y-%m-%dT%H:%M:%S')}
     prof['Uid'] = uid
     prof['PrimaryAbi'] = di['primary_abi']
+    prof['Signature'] = di['signature']
+    if patched:
+        prof['Patched'] = patched
+    else:
+        prof.pop('Patched', None)
     prof.update(abi_plan(di['primary_abi'], prof.get('Abis') or [], prof.get('EngineAbis') or []))
     # HookMode: 'frida' = chạy Frida; 'none' = không Frida (chỉ DNAT + CA hệ thống).
     # -force (chọn lại app từ menu) = xét lại từ đầu.
@@ -174,7 +184,8 @@ def update_profile(pkg, force=False):
         prof['HookMode'] = 'frida'
     # Flutter chỉ có lib ARM trên máy x86: libflutter.so nạp qua lớp dịch ARM (linker riêng), Frida bản máy không
     # thấy/hook được, spawn thì làm app crash. Không thử Frida nữa, khỏi làm app crash.
-    if prof.get('Framework') == 'Flutter' and prof.get('Translated'):
+    # Bản patch: libflutter.so đã bỏ kiểm tra chứng chỉ, không cần (và không được) chạy Frida.
+    if (prof.get('Framework') == 'Flutter' and prof.get('Translated')) or prof.get('Patched'):
         prof['HookMode'] = 'none'
     save_profile(prof)
     return prof
@@ -200,6 +211,11 @@ def start_normally(pkg):
 
 def show_warnings(prof):
     dev_abi = (D.S['dev'] or {}).get('abi', '')
+    if prof.get('Patched'):
+        p = prof['Patched']
+        C.ok('App đang cài là bản patch (patch-apk %s, ssl_verify_peer_cert tại %s): không cần Frida.' % (p.get('Abi'), p.get('Addr')))
+        C.hint('Chỉ cần DNAT ép traffic sang Burp. Muốn về bản gốc: ./start.sh unpatch-apk')
+        return
     if prof.get('LibMismatch'):
         C.bad('Android đang chạy app bằng %s, nhưng libflutter.so chỉ có bản %s.' % (prof['PrimaryAbi'], ', '.join(prof['EngineAbis'])))
         C.hint('App sẽ crash ngay khi mở (kể cả không có Frida): dlopen ... is for EM_AARCH64 instead of EM_X86_64.')
@@ -212,7 +228,8 @@ def show_warnings(prof):
         C.hint('Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.')
         C.hint('Chế độ không Frida cũng không giải mã được: Dart không dùng CA hệ thống.')
         C.hint('Script sẽ chỉ ép traffic sang Burp (để bạn thấy host/kết nối) và KHÔNG chạy Frida.')
-        C.hint('Để đọc được HTTPS: xin bản APK có lib x86_64 (hoặc universal), patch libflutter.so arm64 trong APK, hoặc dùng máy thật arm64.')
+        C.hint('Để đọc được HTTPS: chạy patch-apk (menu 12 / ./start.sh patch-apk) - patch libflutter.so arm64 trong APK,')
+        C.hint('hoặc xin bản APK có lib x86_64 (universal), hoặc dùng máy Android thật arm64.')
         return
     if prof.get('Translated'):
         C.warn('App dùng thư viện %s trên máy %s — nó đang chạy qua lớp dịch ARM.' % (prof['AppAbi'], dev_abi))

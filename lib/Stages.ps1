@@ -274,7 +274,8 @@ $script:StageDefs['app'] = [pscustomobject]@{
         $abi = "$($prof.AppAbi)"
         if ($prof.Translated) { $abi = "$($prof.AppAbi) qua lớp dịch" }
         $hk = $prof.Hook
-        if ($prof.HookMode -eq 'none') { $hk = "$($prof.Hook) (chế độ không Frida)" }
+        if (Test-AppPatched $prof) { $hk = "$($prof.Hook) (bản patch-apk, không cần Frida)" }
+        elseif ($prof.HookMode -eq 'none') { $hk = "$($prof.Hook) (chế độ không Frida)" }
         return New-Result $true "$pkg | uid $($prof.Uid) | $($prof.Framework) | ABI $abi | hook: $hk"
     }
     Fix = {
@@ -318,6 +319,7 @@ $script:StageDefs['frida'] = [pscustomobject]@{
         'Nó chạy bằng root và mất sau reboot -> resume tự chạy lại.')
     Check = {
         if ($script:App -and $script:App.HookMode -eq 'none') {
+            if (Test-AppPatched $script:App) { return New-Result $true 'Bỏ qua: app là bản patch-apk, không cần Frida' }
             return New-Result $true 'Bỏ qua: app đang ở chế độ không Frida (chỉ DNAT + CA hệ thống)'
         }
         if (-not $script:FridaVersion) { $script:FridaVersion = Get-FridaClientVersion }
@@ -452,13 +454,20 @@ function Show-Diagnosis([string]$HookStatus, $Delta) {
     switch ($HookStatus) {
         'patched' { Ok 'Hook báo đã patch' }
         'nohook' {
+            if (Test-AppPatched $script:App) {
+                Info 'App là bản patch-apk (không Frida). Nếu Event log vẫn báo lỗi TLS:'
+                Hint '- lỗi chỉ ở vài host (Firebase, Google, WebView...): phần đó đi qua Java, dùng CA hệ thống -> kiểm tra giai đoạn cert.'
+                Hint '- lỗi ở mọi host của app: app có pin thêm ở tầng Dart/Java, hoặc patch nhầm hàm -> gửi libflutter.so để kiểm tra.'
+                Hint 'App tự thoát / báo "ứng dụng bị sửa đổi" ngay khi mở: app có kiểm tra chữ ký -> menu Unpatch-apk để về bản gốc.'
+                break
+            }
             Warn 'Đang chạy KHÔNG Frida (chỉ DNAT + CA hệ thống).'
             if ($script:App -and $script:App.Framework -eq 'Flutter') {
                 Hint 'App Flutter: Event log báo lỗi TLS là CHẮC CHẮN (Dart không tin CA hệ thống), không phải do pin cert.'
             } else {
                 Hint 'Event log báo lỗi TLS = app có pin cert.'
             }
-            Hint 'Khi đó cần: patch APK (reFlutter, hỗ trợ arm64), máy Android thật đúng kiến trúc, hoặc xin bản APK có lib khớp máy ảo.'
+            Hint 'Khi đó cần: Patch-apk (menu 10), máy Android thật đúng kiến trúc, hoặc xin bản APK có lib khớp máy ảo.'
         }
         'archmismatch' {
             Bad 'App và Frida lệch kiến trúc: không spawn/attach được trên máy ảo này.'
@@ -473,11 +482,31 @@ function Show-Diagnosis([string]$HookStatus, $Delta) {
 }
 
 # Chay app binh thuong, khong Frida: chi dua vao DNAT + CA Burp trong system store.
+# Frida khong hook duoc app Flutter -> de nghi patch-apk. Tra ve profile moi (UID moi, da dat lai DNAT) hoac $null.
+function Invoke-OfferPatch($Prof) {
+    Warn 'Frida không hook được app Flutter này trên máy ảo hiện tại, nên chế độ không Frida sẽ KHÔNG đọc được HTTPS.'
+    Hint 'Giải pháp: patch-apk = patch libflutter.so trong APK, ký lại, cài lại (mất dữ liệu app; APK gốc được lưu lại).'
+    if (-not (Ask-YesNo "Chạy patch-apk cho $($Prof.Package) ngay?" $false)) { Hint 'Để sau: menu 10 (Patch-apk).'; return $null }
+    $stageId = $script:CurStage
+    $newp = Invoke-PatchApk $Prof
+    $script:CurStage = $stageId
+    if (-not (Test-AppPatched $newp)) { return $null }
+    $script:App = $newp
+    Info "Đặt lại DNAT cho UID mới $($newp.Uid)"
+    [void](Set-Redirect "$($newp.Uid)")
+    return $newp
+}
+
 function Invoke-NoHookRun($Prof) {
+    if (Test-AppPatched $Prof) {
+        Info 'Mở app bản patch-apk (không Frida): Dart đã bỏ kiểm tra chứng chỉ, DNAT ép traffic sang Burp.'
+        Start-AppNormally $Prof.Package
+        return 'nohook'
+    }
     Info 'Mở app KHÔNG dùng Frida: chỉ dựa vào DNAT + CA Burp trong system store.'
     if ($Prof.Framework -eq 'Flutter') {
         Warn 'App Flutter KHÔNG dùng CA hệ thống (Dart có bộ CA riêng), nên chế độ này chỉ ép được traffic sang Burp,'
-        Hint 'Burp sẽ thấy kết nối nhưng báo lỗi TLS. Để đọc được nội dung: patch APK, máy thật arm64, hoặc APK có lib x86_64.'
+        Hint 'Burp sẽ thấy kết nối nhưng báo lỗi TLS. Để đọc được nội dung: Patch-apk (menu 10), máy thật arm64, hoặc APK có lib x86_64.'
     } else {
         Hint 'App Java/Kotlin đọc CA từ system store, nên cách này đủ khi app không pin cert.'
     }
@@ -498,6 +527,9 @@ $script:StageDefs['hook'] = [pscustomobject]@{
         $script:HookResult = $null
         if (-not $script:App) { return }
         $c = Get-CertCached
+        if ($script:App.HookMode -eq 'none' -and $script:App.Framework -eq 'Flutter' -and -not (Test-AppPatched $script:App)) {
+            [void](Invoke-OfferPatch $script:App)
+        }
         $before = Get-DnatPackets
         $hs = ''
         if ($script:App.HookMode -eq 'none') {
@@ -521,6 +553,7 @@ $script:StageDefs['hook'] = [pscustomobject]@{
                     Set-HookMode $script:App 'none'
                     Clear-AppNativeLibs $script:App.Package
                     Wait-User 'ĐÓNG cửa sổ frida (nếu còn), rồi bấm Enter để mở app ở chế độ không Frida'
+                    if ($script:App.Framework -eq 'Flutter' -and (Invoke-OfferPatch $script:App)) { $before = Get-DnatPackets }
                     $hs = Invoke-NoHookRun $script:App
                 }
             } elseif ($hs -eq 'nopattern' -and (Confirm-Yes 'Chạy flutter-scan để tự tìm pattern cho libflutter.so này?')) {
@@ -535,7 +568,8 @@ $script:StageDefs['hook'] = [pscustomobject]@{
         $seen = Ask-YesNo 'Burp > Proxy > HTTP history đã thấy request của app (đọc được nội dung) chưa?' $false
         if ($seen) {
             $script:HookResult = New-Result $true "Hook: $hs | DNAT +$delta gói | Burp đã giải mã được"
-            if ($hs -eq 'nohook') { Hint 'App này không pin cert nên không cần Frida. Lần sau chạy lại là xong.' }
+            if ($hs -eq 'nohook' -and (Test-AppPatched $script:App)) { Hint 'Bản patch-apk hoạt động. Sau reboot máy ảo: chạy Resume (DNAT mất khi reboot) rồi mở app.' }
+            elseif ($hs -eq 'nohook') { Hint 'App này không pin cert nên không cần Frida. Lần sau chạy lại là xong.' }
             else { Hint 'Giữ nguyên cửa sổ frida. Đóng app hoặc đóng frida thì chạy lại hook.' }
         } else {
             Show-Diagnosis $hs $delta
@@ -551,6 +585,12 @@ $script:StageDefs['hook'] = [pscustomobject]@{
             LNote 'Sau khi dính crash đó, dọn thư mục lib đã giải nén rồi mới mở lại app:'
             L ((Get-SuPrefix) + "`"rm -rf /data/data/$pkg/app_lib`"")
             LNote 'Thứ tự nên thử: 1) frida-server đúng kiến trúc của app  2) attach thay vì spawn  3) bỏ Frida.'
+            if ($script:App.Framework -eq 'Flutter') {
+                LNote 'App Flutter qua lớp dịch: Frida không hook được -> patch tĩnh (docs\HUONG_DAN_THU_CONG.md, mục patch-apk):'
+                L "tools\venv\Scripts\python helpers\patch_apk.py --abi arm64-v8a --out work\patched --apksigner `"$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0\lib\apksigner.jar`" --keystore tools\tmm-patch.keystore --extra hooks\flutter\extra-patterns.json (các file .apk của app)"
+                L "adb uninstall $pkg" 'MẤT dữ liệu app'
+                L 'adb install-multiple -g --abi arm64-v8a (các file .apk trong work\patched)'
+            }
         }
         L "adb shell am force-stop $pkg" 'đóng app để kết nối cũ không còn'
         if ($script:App -and $script:App.Hook -eq 'flutter') {

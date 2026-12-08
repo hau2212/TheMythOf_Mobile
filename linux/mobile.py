@@ -11,6 +11,8 @@
   ./start.sh app              chọn / cài app khác
   ./start.sh hook             chạy hook vào app đang chọn
   ./start.sh flutter-scan     tìm pattern mới cho libflutter.so
+  ./start.sh patch-apk        patch libflutter.so trong APK (app Flutter Frida không hook được), cài bản patch
+  ./start.sh unpatch-apk      cài lại bản gốc đã lưu khi patch
   ./start.sh clean            gỡ iptables, tắt frida, gỡ proxy hệ thống
   ./start.sh prefetch         tải trước công cụ (frida-server, rootAVD, script hook)
   ./start.sh update-hooks     tải lại script hook mới nhất
@@ -27,12 +29,13 @@ from tmm import app as A          # noqa: E402
 from tmm import common as C       # noqa: E402
 from tmm import device as D       # noqa: E402
 from tmm import frida as F        # noqa: E402
+from tmm import patch as P        # noqa: E402
 from tmm import redirect as R     # noqa: E402
 from tmm import sdk as K          # noqa: E402
 from tmm import stages as S       # noqa: E402
 
 ACTIONS = ['menu', 'auto', 'setup', 'avd', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan',
-           'clean', 'prefetch', 'update-hooks']
+           'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk']
 
 
 def reset_run():
@@ -102,6 +105,26 @@ def action(name):
                     C.title('flutter-scan: tìm pattern ssl_verify_peer_cert')
                     okk = S.flutter_scan()
                     C.add_report('flutter-scan', 'flutter-scan', 'OK' if okk else 'FAIL', 'hooks/flutter/extra-patterns.json')
+        elif name in ('patch-apk', 'unpatch-apk'):
+            if S.invoke(S.STAGES['java'], 'auto') and S.pipeline('base', 'auto'):
+                D.device_info()
+                if S.invoke(S.STAGES['app'], 'auto'):
+                    prof = S.CTX['app']
+                    if name == 'patch-apk':
+                        newp = P.patch_app(prof)
+                        okk = bool(newp and newp.get('Patched'))
+                        C.add_report('patch-apk', 'patch-apk', 'OK' if okk else 'FAIL',
+                                     '%s %s' % (prof['Package'], (newp or {}).get('Patched', {}).get('Addr', '')))
+                    else:
+                        newp = P.unpatch_app(prof)
+                        okk = bool(newp)
+                        C.add_report('unpatch-apk', 'unpatch-apk', 'OK' if okk else 'FAIL', prof['Package'])
+                    if okk:
+                        S.CTX['app'] = newp
+                        S.CTX['package_arg'] = newp['Package']
+                        C.info('App đã cài lại nên UID đổi: cần đặt lại iptables (giai đoạn redirect).')
+                        if C.confirm('Chạy luôn redirect + hook cho app này?'):
+                            S.pipeline('hook', 'auto')
         elif name == 'clean':
             if S.pipeline('base', 'auto'):
                 C.CUR_STAGE[0] = 'clean'
@@ -165,7 +188,9 @@ MENU = [('1', 'auto', 'Auto          từ đầu đến cuối (dừng ở bư�
         ('8', 'hook', 'Hook          chạy hook vào app đang chọn'),
         ('9', 'flutter-scan', 'Flutter-scan  tìm pattern mới khi Flutter báo "could not be located"'),
         ('10', 'clean', 'Clean         gỡ iptables, tắt frida'),
-        ('11', 'prefetch', 'Prefetch      tải trước công cụ')]
+        ('11', 'prefetch', 'Prefetch      tải trước công cụ'),
+        ('12', 'patch-apk', 'Patch-apk     patch libflutter.so trong APK (Flutter mà Frida không hook được)'),
+        ('13', 'unpatch-apk', 'Unpatch-apk   cài lại bản gốc của app đã patch')]
 
 
 def menu():
@@ -188,7 +213,7 @@ def menu():
         if hit:
             action(hit[0])
         else:
-            C.warn('Chọn 0-11')
+            C.warn('Chọn 0-%s' % MENU[-1][0])
 
 
 def main():

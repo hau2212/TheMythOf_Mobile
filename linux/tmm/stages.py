@@ -14,6 +14,7 @@ from . import burp as B
 from . import common as C
 from . import device as D
 from . import frida as F
+from . import patch as P
 from . import redirect as R
 from . import sdk as K
 
@@ -580,7 +581,8 @@ class _App:
                        % (prof['PrimaryAbi'], ', '.join(prof['EngineAbis'])),
                        'Script sẽ cài đè với --abi %s (giữ dữ liệu)' % prof['FixAbi'])
         abi = prof['AppAbi'] + (' qua lớp dịch' if prof.get('Translated') else '')
-        hk = prof['Hook'] + (' (chế độ không Frida)' if prof.get('HookMode') == 'none' else '')
+        hk = prof['Hook'] + (' (bản patch-apk, không cần Frida)' if prof.get('Patched') else
+                             ' (chế độ không Frida)' if prof.get('HookMode') == 'none' else '')
         return res(True, '%s | uid %s | %s | ABI %s | hook: %s' % (pkg, prof['Uid'], prof['Framework'], abi, hk))
 
     @staticmethod
@@ -621,6 +623,8 @@ class _Frida:
     @staticmethod
     def check():
         if CTX['app'] and CTX['app'].get('HookMode') == 'none':
+            if CTX['app'].get('Patched'):
+                return res(True, 'Bỏ qua: app là bản patch-apk, không cần Frida')
             return res(True, 'Bỏ qua: app đang ở chế độ không Frida (chỉ DNAT + CA hệ thống)')
         if not F.FV['client']:
             F.FV['client'] = F.client_version()
@@ -774,13 +778,18 @@ def diagnosis(hs, delta):
         'nopattern': (C.bad, 'Flutter: pattern không khớp -> chạy flutter-scan'),
         'error': (C.bad, 'Frida lỗi khi spawn: xem log frida, thử chạy lại (frida-server có thể đã chết)'),
     }
-    if hs == 'nohook':
+    if hs == 'nohook' and CTX['app'] and CTX['app'].get('Patched'):
+        C.info('App là bản patch-apk (không Frida). Nếu Event log vẫn báo lỗi TLS:')
+        C.hint('- lỗi chỉ ở vài host (Firebase, Google, WebView...): phần đó đi qua Java, dùng CA hệ thống -> kiểm tra giai đoạn cert.')
+        C.hint('- lỗi ở mọi host của app: app có pin thêm ở tầng Dart/Java, hoặc patch nhầm hàm -> gửi libflutter.so để kiểm tra.')
+        C.hint('App tự thoát / báo "ứng dụng bị sửa đổi" ngay khi mở: app có kiểm tra chữ ký -> ./start.sh unpatch-apk để về bản gốc.')
+    elif hs == 'nohook':
         C.warn('Đang chạy KHÔNG Frida (chỉ DNAT + CA hệ thống).')
         if CTX['app'] and CTX['app'].get('Framework') == 'Flutter':
             C.hint('App Flutter: Event log báo lỗi TLS là CHẮC CHẮN (Dart không tin CA hệ thống), không phải do pin cert.')
         else:
             C.hint('Event log báo lỗi TLS = app có pin cert.')
-        C.hint('Khi đó cần: patch APK (reFlutter, hỗ trợ arm64), máy Android thật đúng kiến trúc, hoặc xin bản APK có lib khớp máy ảo.')
+        C.hint('Khi đó cần: patch-apk (menu 12), máy Android thật đúng kiến trúc, hoặc xin bản APK có lib khớp máy ảo.')
     elif hs in msgs:
         msgs[hs][0](msgs[hs][1])
     else:
@@ -788,11 +797,34 @@ def diagnosis(hs, delta):
     C.hint('App báo lỗi ngay lúc mở (vd "-6 Lỗi kiểm tra phân quyền"): request đầu chạy trước khi hook xong -> KHÔNG tắt app, đăng xuất rồi đăng nhập lại.')
 
 
+def offer_patch(prof):
+    """Frida không hook được app Flutter -> đề nghị patch-apk. Trả về profile mới (UID mới, đã đặt lại DNAT)."""
+    C.warn('Frida không hook được app Flutter này trên máy ảo hiện tại, nên chế độ không Frida sẽ KHÔNG đọc được HTTPS.')
+    C.hint('Giải pháp: patch-apk = patch libflutter.so trong APK, ký lại, cài lại (mất dữ liệu app; APK gốc được lưu lại).')
+    if not C.ask_yes_no('Chạy patch-apk cho %s ngay?' % prof['Package'], False):
+        C.hint('Để sau: ./start.sh patch-apk (menu 12).')
+        return None
+    stage_id = C.CUR_STAGE[0]
+    newp = P.patch_app(prof)
+    C.CUR_STAGE[0] = stage_id
+    if not newp or not newp.get('Patched'):
+        return None
+    CTX['app'] = newp
+    C.info('Đặt lại DNAT cho UID mới %s' % newp['Uid'])
+    R.apply(str(newp['Uid']))
+    return newp
+
+
 def run_nohook(prof):
+    if prof.get('Patched'):
+        C.info('Mở app bản patch-apk (không Frida): Dart đã bỏ kiểm tra chứng chỉ, DNAT ép traffic sang Burp.')
+        F.stop_old_hook()
+        A.start_normally(prof['Package'])
+        return 'nohook'
     C.info('Mở app KHÔNG dùng Frida: chỉ dựa vào DNAT + CA Burp trong system store.')
     if prof.get('Framework') == 'Flutter':
         C.warn('App Flutter KHÔNG dùng CA hệ thống (Dart có bộ CA riêng), nên chế độ này chỉ ép được traffic sang Burp,')
-        C.hint('Burp sẽ thấy kết nối nhưng báo lỗi TLS. Để đọc được nội dung: patch APK, máy thật arm64, hoặc APK có lib x86_64.')
+        C.hint('Burp sẽ thấy kết nối nhưng báo lỗi TLS. Để đọc được nội dung: patch-apk, máy thật arm64, hoặc APK có lib x86_64.')
     else:
         C.hint('App Java/Kotlin đọc CA từ system store, nên cách này đủ khi app không pin cert.')
     F.stop_old_hook()
@@ -817,6 +849,8 @@ class _Hook:
         prof = CTX['app']
         if not prof:
             return
+        if prof.get('HookMode') == 'none' and prof.get('Framework') == 'Flutter' and not prof.get('Patched'):
+            prof = offer_patch(prof) or prof
         before = R.dnat_packets()
         if prof.get('HookMode') == 'none':
             hs = run_nohook(prof)
@@ -837,6 +871,11 @@ class _Hook:
                     C.warn('Không hook được app này trên máy ảo hiện tại.')
                     A.set_hook_mode(prof, 'none')
                     A.clear_native_libs(prof['Package'])
+                    if prof.get('Framework') == 'Flutter':
+                        newp = offer_patch(prof)
+                        if newp:
+                            prof = newp
+                            before = R.dnat_packets()
                     hs = run_nohook(prof)
             elif hs == 'nopattern' and C.confirm('Chạy flutter-scan để tự tìm pattern cho libflutter.so này?'):
                 if flutter_scan():
@@ -847,7 +886,10 @@ class _Hook:
         if seen:
             CTX['hook_result'] = res(True, 'Hook: %s | DNAT +%d gói | Burp đã giải mã được' % (hs, delta))
             if hs == 'nohook':
-                C.hint('App này không pin cert nên không cần Frida. Lần sau chạy lại là xong.')
+                if prof.get('Patched'):
+                    C.hint('Bản patch-apk hoạt động. Sau reboot máy ảo: chạy resume (DNAT mất khi reboot) rồi mở app.')
+                else:
+                    C.hint('App này không pin cert nên không cần Frida. Lần sau chạy lại là xong.')
             else:
                 C.hint('Frida đang chạy nền (pid %s). Đóng app thì chạy lại hook.' % C.sget('HookPid'))
         else:
@@ -865,6 +907,11 @@ class _Hook:
             LN('Dính crash đó thì dọn thư mục lib đã giải nén rồi mới mở lại app:')
             L(SU('rm -rf /data/data/%s/app_lib' % pkg))
             LN('Thứ tự nên thử: 1) frida-server đúng kiến trúc của app  2) attach thay vì spawn  3) bỏ Frida.')
+            if prof.get('Framework') == 'Flutter':
+                LN('App Flutter qua lớp dịch: Frida không hook được -> patch tĩnh (xem docs/HUONG_DAN_THU_CONG.md, mục patch-apk):')
+                L('python3 helpers/patch_apk.py --abi arm64-v8a --out work/patched --apksigner $ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar '
+                  '--keystore tools/tmm-patch.keystore --extra hooks/flutter/extra-patterns.json work/apps/%s/*.apk' % pkg)
+                L('adb uninstall %s && adb install-multiple -g --abi arm64-v8a work/patched/*.apk' % pkg, 'MẤT dữ liệu app')
         L('adb shell am force-stop ' + pkg, 'đóng app để kết nối cũ không còn')
         if prof.get('Hook') == 'flutter':
             L('frida -U -f %s -l tools/hooks/flutter-tls.patched.js' % pkg, 'Flutter, spawn')

@@ -10,6 +10,8 @@
     .\mobile.ps1 app             chọn / cài app khác
     .\mobile.ps1 hook            chạy Frida vào app đang chọn
     .\mobile.ps1 flutter-scan    tìm pattern mới cho libflutter.so (khi báo "could not be located")
+    .\mobile.ps1 patch-apk       patch libflutter.so trong APK (app Flutter Frida không hook được), cài bản patch
+    .\mobile.ps1 unpatch-apk     cài lại bản gốc đã lưu khi patch
     .\mobile.ps1 clean           gỡ iptables, tắt frida-server, gỡ proxy hệ thống
     .\mobile.ps1 prefetch        tải trước mọi công cụ
     .\mobile.ps1 update-hooks    tải lại script hook mới nhất (NVISO, HTTP Toolkit)
@@ -18,7 +20,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('menu', 'auto', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan', 'clean', 'prefetch', 'update-hooks')]
+    [ValidateSet('menu', 'auto', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan', 'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk')]
     [string]$Action = 'menu',
     [string]$Package,
     [string]$Serial,
@@ -40,7 +42,7 @@ if ($env:OS -eq 'Windows_NT') {
     Get-ChildItem -Path $PSScriptRoot -Recurse -File -Include '*.ps1', '*.cmd', '*.py' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
 }
 
-foreach ($f in @('Common', 'Device', 'Burp', 'App', 'Frida', 'Redirect', 'Stages')) {
+foreach ($f in @('Common', 'Device', 'Burp', 'App', 'Frida', 'Redirect', 'Patch', 'Stages')) {
     . (Join-Path (Join-Path $PSScriptRoot 'lib') "$f.ps1")
 }
 
@@ -112,6 +114,34 @@ function Invoke-Action([string]$Name) {
                         $st = 'FAIL'
                         if ($ok) { $st = 'OK' }
                         Add-Report 'flutter-scan' 'flutter-scan' $st (Split-Path -Leaf (Get-ExtraPatternsFile))
+                    }
+                }
+            }
+            { $_ -in @('patch-apk', 'unpatch-apk') } {
+                if (Invoke-Pipeline 'base' 'auto') {
+                    if (Invoke-Stage $script:StageDefs['app'] 'auto') {
+                        $prof = $script:App
+                        if ($Name -eq 'patch-apk') {
+                            $newp = Invoke-PatchApk $prof
+                            $ok = Test-AppPatched $newp
+                            $addr = ''
+                            if ($ok) { $addr = $newp.Patched.Addr }
+                            $st = 'FAIL'
+                            if ($ok) { $st = 'OK' }
+                            Add-Report 'patch-apk' 'patch-apk' $st "$($prof.Package) $addr"
+                        } else {
+                            $newp = Invoke-UnpatchApk $prof
+                            $ok = [bool]$newp
+                            $st = 'FAIL'
+                            if ($ok) { $st = 'OK' }
+                            Add-Report 'unpatch-apk' 'unpatch-apk' $st $prof.Package
+                        }
+                        if ($ok) {
+                            $script:App = $newp
+                            $script:PackageArg = $newp.Package
+                            Info 'App đã cài lại nên UID đổi: cần đặt lại iptables (giai đoạn redirect).'
+                            if (Confirm-Yes 'Chạy luôn redirect + hook cho app này?') { [void](Invoke-Pipeline 'hook' 'auto') }
+                        }
                     }
                 }
             }
@@ -191,11 +221,13 @@ function Show-Menu {
         Say '   7. Flutter-scan  tìm pattern mới khi Flutter báo "could not be located"'
         Say '   8. Clean         gỡ iptables, tắt frida-server'
         Say '   9. Prefetch      tải trước toàn bộ công cụ'
+        Say '  10. Patch-apk     patch libflutter.so trong APK (Flutter mà Frida không hook được)'
+        Say '  11. Unpatch-apk   cài lại bản gốc của app đã patch'
         Say '   0. Thoát'
         $a = Read-Host '  Chọn'
-        $map = @{ '1' = 'auto'; '2' = 'resume'; '3' = 'check'; '4' = 'learn'; '5' = 'app'; '6' = 'hook'; '7' = 'flutter-scan'; '8' = 'clean'; '9' = 'prefetch' }
+        $map = @{ '1' = 'auto'; '2' = 'resume'; '3' = 'check'; '4' = 'learn'; '5' = 'app'; '6' = 'hook'; '7' = 'flutter-scan'; '8' = 'clean'; '9' = 'prefetch'; '10' = 'patch-apk'; '11' = 'unpatch-apk' }
         if ($a -eq '0' -or $a -eq 'q') { return }
-        if ($map.ContainsKey("$a")) { Invoke-Action $map["$a"] } else { Warn 'Chọn 0-9' }
+        if ($map.ContainsKey("$a")) { Invoke-Action $map["$a"] } else { Warn 'Chọn 0-11' }
     }
 }
 
