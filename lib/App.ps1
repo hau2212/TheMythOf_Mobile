@@ -70,7 +70,9 @@ function Get-AppFramework([string[]]$Apks) {
     elseif ((& $has '^lib/[^/]+/libmonodroid\.so$') -or (& $has '^lib/[^/]+/libmonosgen') -or (& $has '^assemblies/')) { $fw = 'Xamarin/.NET MAUI' }
     elseif ((& $has '^lib/[^/]+/libunity\.so$') -or (& $has '^lib/[^/]+/libil2cpp\.so$')) { $fw = 'Unity' }
     elseif ((& $has '^assets/(www|public)/cordova\.js$') -or (& $has '^assets/capacitor\.config\.json$')) { $fw = 'Cordova/Capacitor (WebView)' }
-    return [pscustomobject]@{ Framework = $fw; Abis = $abis }
+    # ABI nao THUC SU co libflutter.so (APK co the co lib x86_64 cua plugin nhung engine Flutter chi co arm64)
+    $engine = @($entries | Where-Object { $_ -match '^lib/([^/]+)/libflutter\.so$' } | ForEach-Object { ($_ -split '/')[1] } | Sort-Object -Unique)
+    return [pscustomobject]@{ Framework = $fw; Abis = $abis; EngineAbis = $engine }
 }
 
 function Get-HookKind([string]$Framework) {
@@ -92,9 +94,19 @@ function Get-AbiFamily([string]$Abi) {
 # ABI ma Android thuc su chay app bang, va co phai dang chay qua lop dich khong.
 # Quan trong: ro.product.cpu.abilist tren emulator co ARM translation CO liet ke arm64-v8a,
 # nen phai so voi ro.product.cpu.abi (kien truc that cua may), khong so voi abilist.
-function Get-AbiPlan([string]$PrimaryAbi, $AppAbis) {
+function Get-AbiPlan([string]$PrimaryAbi, $AppAbis, $EngineAbis) {
     $devAbi = ''
     if ($script:Dev) { $devAbi = $script:Dev.Abi }
+    # LibMismatch: Android chay app bang $PrimaryAbi (vi APK co vai lib ABI do) nhung libflutter.so khong co ban
+    # cho ABI do -> app crash ngay khi mo, ke ca khong co Frida. Sua: cai de voi --abi <ABI co libflutter.so>.
+    $engine = @($EngineAbis | Where-Object { $_ })
+    $libMismatch = $false
+    $fixAbi = ''
+    if ($engine.Count -and $PrimaryAbi -and ($engine -notcontains $PrimaryAbi)) {
+        $libMismatch = $true
+        $fixAbi = $engine[0]
+        if ($engine -contains 'arm64-v8a') { $fixAbi = 'arm64-v8a' }
+    }
     $appAbi = $PrimaryAbi
     if (-not $appAbi) {
         $list = @($AppAbis)
@@ -106,7 +118,30 @@ function Get-AbiPlan([string]$PrimaryAbi, $AppAbis) {
     if ($appAbi -and $devAbi -and (Get-AbiFamily $appAbi) -ne (Get-AbiFamily $devAbi)) { $translated = $true }
     $arch = Get-FridaArch $appAbi
     if (-not $arch) { $arch = Get-FridaArch $devAbi }
-    return [pscustomobject]@{ AppAbi = $appAbi; Translated = $translated; FridaArch = $arch }
+    return [pscustomobject]@{ AppAbi = $appAbi; Translated = $translated; FridaArch = $arch; LibMismatch = $libMismatch; FixAbi = $fixAbi }
+}
+
+# Cai de app voi --abi de Android chay app bang ABI co libflutter.so. -r giu du lieu (cung chu ky).
+# Bo cac split_config.<abi>.apk cua ABI khac de pm khong tu choi.
+function Repair-AppAbi($Prof) {
+    $abi = $Prof.FixAbi
+    $apks = @(Get-AppApks $Prof.Package)
+    $keep = @()
+    foreach ($a in $apks) {
+        $n = [IO.Path]::GetFileName($a)
+        if ($n -match '^split_config\.(arm64_v8a|armeabi_v7a|armeabi|x86_64|x86)\.apk$') {
+            $splitAbi = @{ 'arm64_v8a' = 'arm64-v8a'; 'armeabi_v7a' = 'armeabi-v7a'; 'armeabi' = 'armeabi'; 'x86_64' = 'x86_64'; 'x86' = 'x86' }[$Matches[1]]
+            if ($splitAbi -ne $abi) { Info "Bỏ $n (khác ABI $abi)"; continue }
+        }
+        $keep += $a
+    }
+    if (-not $keep.Count) { Bad 'Không có file APK để cài lại'; return $false }
+    if ($keep.Count -eq 1) {
+        $out = Adb install -r --abi $abi $keep[0]
+    } else {
+        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple', '-r', '--abi', $abi) + $keep) -Display ("adb install-multiple -r --abi $abi " + (($keep | ForEach-Object { Split-Path -Leaf $_ }) -join ' '))
+    }
+    return (($out -join ' ') -match 'Success')
 }
 
 # Tạo hoặc cập nhật profile cho app (phân tích lại khi app đổi versionCode).
@@ -115,19 +150,21 @@ function Update-AppProfile([string]$Pkg, [switch]$Force) {
     if (-not $uid) { return $null }
     $dump = Get-AppDumpInfo $Pkg
     $prof = Get-AppProfile $Pkg
-    if ($Force -or -not $prof -or "$($prof.VersionCode)" -ne "$($dump.VersionCode)") {
+    if ($Force -or -not $prof -or "$($prof.VersionCode)" -ne "$($dump.VersionCode)" -or -not $prof.PSObject.Properties['EngineAbis']) {
         Info "Phân tích $Pkg (kéo APK về work\apps\$Pkg\ ...)"
         $apks = Get-AppApks $Pkg
         $fw = Get-AppFramework $apks
         $prof = [pscustomobject]@{
             Package = $Pkg; VersionName = $dump.VersionName; VersionCode = $dump.VersionCode
-            Framework = $fw.Framework; Abis = $fw.Abis; PrimaryAbi = $dump.PrimaryAbi
+            Framework = $fw.Framework; Abis = $fw.Abis; EngineAbis = $fw.EngineAbis; PrimaryAbi = $dump.PrimaryAbi
             Hook = (Get-HookKind $fw.Framework); Uid = $uid; Analyzed = (Get-Date -Format 's')
         }
     }
     $prof | Add-Member -NotePropertyName Uid -NotePropertyValue $uid -Force
     $prof | Add-Member -NotePropertyName PrimaryAbi -NotePropertyValue $dump.PrimaryAbi -Force
-    $plan = Get-AbiPlan $dump.PrimaryAbi $prof.Abis
+    $plan = Get-AbiPlan $dump.PrimaryAbi $prof.Abis $prof.EngineAbis
+    $prof | Add-Member -NotePropertyName LibMismatch -NotePropertyValue $plan.LibMismatch -Force
+    $prof | Add-Member -NotePropertyName FixAbi -NotePropertyValue $plan.FixAbi -Force
     $prof | Add-Member -NotePropertyName AppAbi -NotePropertyValue $plan.AppAbi -Force
     $prof | Add-Member -NotePropertyName Translated -NotePropertyValue $plan.Translated -Force
     $prof | Add-Member -NotePropertyName FridaArch -NotePropertyValue $plan.FridaArch -Force
@@ -168,6 +205,13 @@ function Start-AppNormally([string]$Pkg) {
 function Show-AppWarnings($Prof) {
     $devAbi = ''
     if ($script:Dev) { $devAbi = $script:Dev.Abi }
+    if ($Prof.LibMismatch) {
+        Bad "Android đang chạy app bằng $($Prof.PrimaryAbi), nhưng libflutter.so chỉ có bản $(@($Prof.EngineAbis) -join ', ')."
+        Hint 'App sẽ crash ngay khi mở (kể cả không có Frida): dlopen ... is for EM_AARCH64 instead of EM_X86_64.'
+        Hint "Nguyên nhân: APK có vài lib $($Prof.PrimaryAbi) của plugin nên Android chọn $($Prof.PrimaryAbi), nhưng engine Flutter thì không có bản đó."
+        Hint "Sửa: cài đè app với --abi $($Prof.FixAbi) (giữ nguyên dữ liệu) để app chạy qua lớp dịch ARM."
+        return
+    }
     if ($Prof.Translated -and $Prof.Framework -eq 'Flutter') {
         Bad "App Flutter chỉ có lib $($Prof.AppAbi), máy ảo là ${devAbi}: app chạy qua lớp dịch ARM."
         Hint 'Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.'

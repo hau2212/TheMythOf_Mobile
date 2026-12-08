@@ -90,7 +90,9 @@ def detect_framework(apks):
         fw = 'Unity'
     elif has(r'^assets/(www|public)/cordova\.js$') or has(r'^assets/capacitor\.config\.json$'):
         fw = 'Cordova/Capacitor (WebView)'
-    return fw, abis
+    # ABI nào THỰC SỰ có libflutter.so (APK có thể có lib x86_64 của plugin nhưng engine Flutter chỉ có arm64)
+    engine = sorted({e.split('/')[1] for e in entries if re.match(r'^lib/[^/]+/libflutter\.so$', e)})
+    return fw, abis, engine
 
 
 def abi_family(abi):
@@ -105,10 +107,15 @@ def frida_arch(abi):
     return {'arm64-v8a': 'arm64', 'armeabi-v7a': 'arm', 'armeabi': 'arm', 'x86_64': 'x86_64', 'x86': 'x86'}.get(abi or '', '')
 
 
-def abi_plan(primary_abi, app_abis):
+def abi_plan(primary_abi, app_abis, engine_abis=()):
     """ABI mà Android thật sự chạy app bằng, và có phải chạy qua lớp dịch ARM không.
     So với ro.product.cpu.abi (kiến trúc thật), KHÔNG so với abilist: emulator có lớp dịch liệt kê cả arm64."""
     dev_abi = (D.S['dev'] or {}).get('abi', '')
+    # LibMismatch: Android chạy app bằng primary_abi (vì APK có vài lib ABI đó) nhưng libflutter.so không có bản
+    # cho ABI đó -> app crash ngay khi mở, kể cả không có Frida. Sửa: cài đè với --abi <ABI có libflutter.so>.
+    engine = [a for a in engine_abis if a]
+    mismatch = bool(engine and primary_abi and primary_abi not in engine)
+    fix_abi = ('arm64-v8a' if 'arm64-v8a' in engine else engine[0]) if mismatch else ''
     app_abi = primary_abi
     if not app_abi:
         if dev_abi in app_abis:
@@ -118,7 +125,32 @@ def abi_plan(primary_abi, app_abis):
     if not app_abi:
         app_abi = dev_abi                   # app thuần Java, không có lib native
     translated = bool(app_abi and dev_abi and abi_family(app_abi) != abi_family(dev_abi))
-    return {'AppAbi': app_abi, 'Translated': translated, 'FridaArch': frida_arch(app_abi) or frida_arch(dev_abi)}
+    return {'AppAbi': app_abi, 'Translated': translated, 'FridaArch': frida_arch(app_abi) or frida_arch(dev_abi),
+            'LibMismatch': mismatch, 'FixAbi': fix_abi}
+
+
+SPLIT_ABI = {'arm64_v8a': 'arm64-v8a', 'armeabi_v7a': 'armeabi-v7a', 'armeabi': 'armeabi', 'x86_64': 'x86_64', 'x86': 'x86'}
+
+
+def repair_abi(prof):
+    """Cài đè app với --abi để Android chạy app bằng ABI có libflutter.so. -r giữ dữ liệu (cùng chữ ký).
+    Bỏ các split_config.<abi>.apk của ABI khác để pm không từ chối."""
+    abi = prof['FixAbi']
+    keep = []
+    for a in pull_apks(prof['Package']):
+        m = re.match(r'^split_config\.(arm64_v8a|armeabi_v7a|armeabi|x86_64|x86)\.apk$', os.path.basename(a))
+        if m and SPLIT_ABI[m.group(1)] != abi:
+            C.info('Bỏ %s (khác ABI %s)' % (os.path.basename(a), abi))
+            continue
+        keep.append(a)
+    if not keep:
+        C.bad('Không có file APK để cài lại')
+        return False
+    if len(keep) == 1:
+        out = D.adb('install', '-r', '--abi', abi, keep[0], timeout=600)
+    else:
+        out = D.adb('install-multiple', '-r', '--abi', abi, *keep, timeout=900)
+    return 'Success' in ' '.join(out)
 
 
 def update_profile(pkg, force=False):
@@ -127,15 +159,15 @@ def update_profile(pkg, force=False):
         return None
     di = dump_info(pkg)
     prof = load_profile(pkg)
-    if force or not prof or str(prof.get('VersionCode')) != str(di['version_code']):
+    if force or not prof or str(prof.get('VersionCode')) != str(di['version_code']) or 'EngineAbis' not in prof:
         C.info('Phân tích %s (kéo APK về work/apps/%s/ ...)' % (pkg, pkg))
-        fw, abis = detect_framework(pull_apks(pkg))
+        fw, abis, engine = detect_framework(pull_apks(pkg))
         prof = {'Package': pkg, 'VersionName': di['version_name'], 'VersionCode': di['version_code'],
-                'Framework': fw, 'Abis': abis, 'Hook': 'flutter' if fw == 'Flutter' else 'android',
+                'Framework': fw, 'Abis': abis, 'EngineAbis': engine, 'Hook': 'flutter' if fw == 'Flutter' else 'android',
                 'Analyzed': time.strftime('%Y-%m-%dT%H:%M:%S')}
     prof['Uid'] = uid
     prof['PrimaryAbi'] = di['primary_abi']
-    prof.update(abi_plan(di['primary_abi'], prof.get('Abis') or []))
+    prof.update(abi_plan(di['primary_abi'], prof.get('Abis') or [], prof.get('EngineAbis') or []))
     # HookMode: 'frida' = chạy Frida; 'none' = không Frida (chỉ DNAT + CA hệ thống).
     # -force (chọn lại app từ menu) = xét lại từ đầu.
     if force or not prof.get('HookMode'):
@@ -168,6 +200,13 @@ def start_normally(pkg):
 
 def show_warnings(prof):
     dev_abi = (D.S['dev'] or {}).get('abi', '')
+    if prof.get('LibMismatch'):
+        C.bad('Android đang chạy app bằng %s, nhưng libflutter.so chỉ có bản %s.' % (prof['PrimaryAbi'], ', '.join(prof['EngineAbis'])))
+        C.hint('App sẽ crash ngay khi mở (kể cả không có Frida): dlopen ... is for EM_AARCH64 instead of EM_X86_64.')
+        C.hint('Nguyên nhân: APK có vài lib %s của plugin nên Android chọn %s, nhưng engine Flutter thì không có bản đó.'
+               % (prof['PrimaryAbi'], prof['PrimaryAbi']))
+        C.hint('Sửa: cài đè app với --abi %s (giữ nguyên dữ liệu) để app chạy qua lớp dịch ARM.' % prof['FixAbi'])
+        return
     if prof.get('Translated') and prof.get('Framework') == 'Flutter':
         C.bad('App Flutter chỉ có lib %s, máy ảo là %s: app chạy qua lớp dịch ARM.' % (prof['AppAbi'], dev_abi))
         C.hint('Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.')

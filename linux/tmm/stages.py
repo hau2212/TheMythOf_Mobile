@@ -575,12 +575,26 @@ class _App:
         CTX['app'] = prof
         C.sset('Package', pkg)
         A.show_warnings(prof)
+        if prof.get('LibMismatch'):
+            return res(False, 'App Flutter sẽ crash: chạy bằng %s nhưng libflutter.so chỉ có bản %s'
+                       % (prof['PrimaryAbi'], ', '.join(prof['EngineAbis'])),
+                       'Script sẽ cài đè với --abi %s (giữ dữ liệu)' % prof['FixAbi'])
         abi = prof['AppAbi'] + (' qua lớp dịch' if prof.get('Translated') else '')
         hk = prof['Hook'] + (' (chế độ không Frida)' if prof.get('HookMode') == 'none' else '')
         return res(True, '%s | uid %s | %s | ABI %s | hook: %s' % (pkg, prof['Uid'], prof['Framework'], abi, hk))
 
     @staticmethod
     def fix():
+        prof = CTX['app']
+        if prof and prof.get('LibMismatch'):
+            if C.confirm('Cài đè %s với --abi %s (giữ nguyên dữ liệu)?' % (prof['Package'], prof['FixAbi'])):
+                if A.repair_abi(prof):
+                    C.ok('Đã cài đè, Android sẽ chạy app bằng ' + prof['FixAbi'])
+                    A.clear_native_libs(prof['Package'])
+                    return
+                C.bad('Cài đè thất bại (xem log). Có thể làm tay theo lệnh ở chế độ learn.')
+            C.wait_user('Cài đè app bằng tay: adb install-multiple -r --abi %s <các file .apk>' % prof['FixAbi'])
+            return
         sel = A.select_app()
         CTX['package_arg'] = sel
         C.sset('Package', sel)
@@ -594,6 +608,9 @@ class _App:
         L('adb pull <đường_dẫn_base.apk> .')
         L('adb shell dumpsys package <package> | grep -E "userId|primaryCpuAbi|versionName"')
         L('unzip -l base.apk | grep -E "lib/.*\\.so"', 'libflutter.so => Flutter; libhermes.so => React Native...')
+        LN('App Flutter crash với "is for EM_AARCH64 instead of EM_X86_64" dù không chạy Frida:')
+        LN('  primaryCpuAbi là x86_64 mà libflutter.so chỉ có trong lib/arm64-v8a/ -> cài đè ép ABI:')
+        L('adb install-multiple -r --abi arm64-v8a base.apk <split khác, bỏ split_config.x86_64.apk>', 'giữ dữ liệu')
 
 
 # ==================================================================== 11. FRIDA-SERVER

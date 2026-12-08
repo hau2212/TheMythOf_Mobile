@@ -268,6 +268,9 @@ $script:StageDefs['app'] = [pscustomobject]@{
         $script:App = $prof
         Set-StateValue 'Package' $pkg
         Show-AppWarnings $prof
+        if ($prof.LibMismatch) {
+            return New-Result $false "App Flutter sẽ crash: chạy bằng $($prof.PrimaryAbi) nhưng libflutter.so chỉ có bản $(@($prof.EngineAbis) -join ', ')" "Script sẽ cài đè với --abi $($prof.FixAbi) (giữ dữ liệu)"
+        }
         $abi = "$($prof.AppAbi)"
         if ($prof.Translated) { $abi = "$($prof.AppAbi) qua lớp dịch" }
         $hk = $prof.Hook
@@ -275,6 +278,18 @@ $script:StageDefs['app'] = [pscustomobject]@{
         return New-Result $true "$pkg | uid $($prof.Uid) | $($prof.Framework) | ABI $abi | hook: $hk"
     }
     Fix = {
+        if ($script:App -and $script:App.LibMismatch) {
+            if (Confirm-Yes "Cài đè $($script:App.Package) với --abi $($script:App.FixAbi) (giữ nguyên dữ liệu)?") {
+                if (Repair-AppAbi $script:App) {
+                    Ok "Đã cài đè, Android sẽ chạy app bằng $($script:App.FixAbi)"
+                    Clear-AppNativeLibs $script:App.Package
+                    return
+                }
+                Bad 'Cài đè thất bại (xem log). Có thể làm tay theo lệnh ở chế độ learn.'
+            }
+            Wait-User "Cài đè app bằng tay: adb install-multiple -r --abi $($script:App.FixAbi) <các file .apk>"
+            return
+        }
         $sel = Select-App
         $script:PackageArg = $sel
         Set-StateValue 'Package' $sel
@@ -288,6 +303,10 @@ $script:StageDefs['app'] = [pscustomobject]@{
         L 'adb shell dumpsys package <package> | findstr "userId primaryCpuAbi versionName"'
         LNote 'Mở APK bằng 7-Zip: có lib/<abi>/libflutter.so => Flutter; libreactnativejni.so/libhermes.so => React Native;'
         LNote 'libmonodroid.so => Xamarin; libil2cpp.so/libunity.so => Unity; không có => Java/Kotlin.'
+        LNote 'App Flutter crash với "is for EM_AARCH64 instead of EM_X86_64" dù không chạy Frida:'
+        LNote '  xem primaryCpuAbi; nếu là x86_64 mà libflutter.so chỉ có trong lib/arm64-v8a/ thì cài đè ép ABI:'
+        L 'tar -tf base.apk | findstr "lib/"' 'xem ABI nào có libflutter.so'
+        L 'adb install-multiple -r --abi arm64-v8a base.apk <split khác, bỏ split_config.x86_64.apk>' 'giữ dữ liệu'
     }
 }
 
