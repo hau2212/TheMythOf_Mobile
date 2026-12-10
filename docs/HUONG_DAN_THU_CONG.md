@@ -278,6 +278,10 @@ adb shell monkey -p <PKG> -c android.intent.category.LAUNCHER 1
 4. Ký **tất cả** APK cùng một khoá:
    `java -jar apksigner.jar sign --ks tmm-patch.keystore --ks-key-alias tmmpatch out.apk`, kiểm tra bằng `apksigner verify --print-certs`.
 
+App crash khi mở qua lớp dịch ARM vì Impeller: thêm `--disable-impeller` vào lệnh `patch_apk.py` ở bước 3
+(thêm `<meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="false"/>` vào manifest).
+Xem/sửa manifest riêng: `python helpers\axml.py AndroidManifest.xml --dump`.
+
 Về bản gốc: `adb uninstall <PKG>` rồi `adb install-multiple -g --abi arm64-v8a` các APK trong `work\orig\`
 (bỏ `split_config.x86_64.apk` nếu có).
 

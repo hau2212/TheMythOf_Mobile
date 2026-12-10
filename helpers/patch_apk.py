@@ -29,6 +29,9 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flutter_scan as FS  # noqa: E402
+import axml  # noqa: E402
+
+IMPELLER_KEY = "io.flutter.embedding.android.EnableImpeller"
 
 ABI_ARCH = {"arm64-v8a": "arm64", "x86_64": "x64", "armeabi-v7a": "arm", "x86": "x86"}
 SPLIT_ABI = {"arm64_v8a": "arm64-v8a", "armeabi_v7a": "armeabi-v7a", "armeabi": "armeabi", "x86_64": "x86_64", "x86": "x86"}
@@ -82,6 +85,13 @@ def find_lib(apks, abi):
                 if n == name and not found:
                     found = (a, z.read(n))
     return found, sorted(engines)
+
+
+def find_base(apks):
+    """APK chinh (base): ten base.apk, khong thi APK khong phai split_*; tra ve (duong dan, AndroidManifest.xml)."""
+    order = sorted(apks, key=lambda x: (os.path.basename(x) != "base.apk", os.path.basename(x).startswith("split_")))
+    with zipfile.ZipFile(order[0]) as z:
+        return order[0], z.read("AndroidManifest.xml")
 
 
 # ------------------------------------------------------------------ tim + patch ham
@@ -140,8 +150,9 @@ def align_extra(header_offset, name_len, align):
     return struct.pack("<HHH", 0xD935, 2 + pad, align) + b"\0" * pad
 
 
-def rebuild(src, dst, abi, lib_name=None, lib_data=None):
-    """Chep src -> dst: bo chu ky cu + lib ABI khac, thay libflutter.so, can le file STORED."""
+def rebuild(src, dst, abi, replace=None):
+    """Chep src -> dst: bo chu ky cu + lib ABI khac, thay file theo replace {ten: bytes}, can le file STORED."""
+    replace = replace or {}
     stats = {"sig": 0, "otherabi": 0, "entries": 0}
     with zipfile.ZipFile(src) as zin, open(dst, "wb") as raw:
         with zipfile.ZipFile(raw, "w", allowZip64=False) as zout:
@@ -156,7 +167,7 @@ def rebuild(src, dst, abi, lib_name=None, lib_data=None):
                 if m and m.group(1) != abi:
                     stats["otherabi"] += 1
                     continue
-                data = lib_data if n == lib_name else zin.read(zi)
+                data = replace[n] if n in replace else zin.read(zi)
                 ni = zipfile.ZipInfo(n, date_time=zi.date_time if zi.date_time[0] >= 1980 else (1981, 1, 1, 1, 1, 2))
                 ni.compress_type = zi.compress_type
                 ni.external_attr = zi.external_attr
@@ -225,6 +236,10 @@ def main():
     ap.add_argument("--keystore", required=True)
     ap.add_argument("--js")
     ap.add_argument("--extra")
+    ap.add_argument("--meta", action="append", default=[], metavar="KEY=true|false",
+                    help="them/sua <meta-data> boolean trong AndroidManifest.xml cua base APK (lap lai duoc)")
+    ap.add_argument("--disable-impeller", action="store_true",
+                    help="= --meta %s=false: Flutter dung Skia thay Impeller (khi app crash luc khoi tao do hoa)" % IMPELLER_KEY)
     a = ap.parse_args()
 
     result = {"ok": False, "abi": a.abi}
@@ -250,9 +265,24 @@ def main():
     except SystemExit as e:
         say(str(e))
         return done(1, error="locate", detail=str(e))
+    metas = list(a.meta) + (["%s=false" % IMPELLER_KEY] if a.disable_impeller else [])
+    base_apk, manifest = find_base(keep)
+    mf_changes = []
+    for kv in metas:
+        k, v = kv.split("=", 1)
+        try:
+            manifest, how = axml.set_meta_bool(manifest, k, v.strip().lower() == "true")
+        except axml.AxmlError as e:
+            say("[!] Khong sua duoc AndroidManifest.xml (%s): %s" % (k, e))
+            return done(1, error="manifest", detail=str(e))
+        say("[+] AndroidManifest.xml (%s): meta-data %s = %s -> %s" % (os.path.basename(base_apk), k, v, how))
+        if how != "same":
+            mf_changes.append("%s=%s" % (k, v))
     if new_lib is None:
         say("[=] libflutter.so nay DA duoc patch san (dau ham da la return 0). App dang cai co the da la ban patch.")
-        return done(2, error="already", **{k: info[k] for k in ("addr", "how", "arch")})
+        if not mf_changes:
+            return done(2, error="already", **{k: info[k] for k in ("addr", "how", "arch")})
+        say("[i] Van dong goi lai vi AndroidManifest.xml thay doi.")
 
     if not (os.path.exists(a.apksigner) and ensure_keystore(a.keytool, a.keystore)):
         say("[!] Thieu apksigner.jar hoac khong tao duoc keystore")
@@ -265,10 +295,16 @@ def main():
     outs = []
     for src in keep:
         dst = os.path.join(a.out, os.path.basename(src))
-        is_lib = src == lib_apk
-        st = rebuild(src, dst, a.abi, "lib/%s/libflutter.so" % a.abi if is_lib else None, new_lib if is_lib else None)
+        rep, notes = {}, []
+        if src == lib_apk and new_lib is not None:
+            rep["lib/%s/libflutter.so" % a.abi] = new_lib
+            notes.append("libflutter.so da patch")
+        if src == base_apk and mf_changes:
+            rep["AndroidManifest.xml"] = manifest
+            notes.append("AndroidManifest.xml: " + ", ".join(mf_changes))
+        st = rebuild(src, dst, a.abi, rep)
         say("[+] Dong goi lai %s: %d file, bo %d file chu ky cu, bo %d lib ABI khac%s"
-            % (os.path.basename(src), st["entries"], st["sig"], st["otherabi"], " (+ libflutter.so da patch)" if is_lib else ""))
+            % (os.path.basename(src), st["entries"], st["sig"], st["otherabi"], (" (+ " + "; ".join(notes) + ")") if notes else ""))
         outs.append(dst)
     say("[ ] Ky lai %d APK bang cung mot khoa (Android bat buoc base + split cung chu ky)" % len(outs))
     for o in outs:
@@ -280,7 +316,7 @@ def main():
             os.remove(idsig)
     say("[+] Xong: %d APK da patch + ky trong %s" % (len(outs), a.out))
     return done(0, ok=True, apks=outs, dropped=[os.path.basename(d) for d in dropped], lib_apk=os.path.basename(lib_apk),
-                addr="%#x" % info["addr"], how=info["how"], arch=info["arch"], old=info["old"])
+                addr="%#x" % info["addr"], how=info["how"], arch=info["arch"], old=info.get("old", ""), manifest=mf_changes)
 
 
 if __name__ == "__main__":

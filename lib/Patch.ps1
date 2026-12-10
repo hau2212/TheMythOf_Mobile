@@ -139,12 +139,15 @@ function Save-OriginalApks($Prof, [string[]]$Apks) {
     return $d
 }
 
-function Install-ApkSet([string[]]$Apks, [string]$Abi) {
+function Install-ApkSet([string[]]$Apks, [string]$Abi, [switch]$Replace) {
     $names = ($Apks | ForEach-Object { Split-Path -Leaf $_ }) -join ' '
+    $flags = @('-g')
+    if ($Replace) { $flags = @('-r', '-g') }
+    $fl = $flags -join ' '
     if ($Apks.Count -eq 1) {
-        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install', '-g', '--abi', $Abi, $Apks[0])) -Display "adb install -g --abi $Abi $names"
+        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install') + $flags + @('--abi', $Abi, $Apks[0])) -Display "adb install $fl --abi $Abi $names"
     } else {
-        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple', '-g', '--abi', $Abi) + $Apks) -Display "adb install-multiple -g --abi $Abi $names"
+        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple') + $flags + @('--abi', $Abi) + $Apks) -Display "adb install-multiple $fl --abi $Abi $names"
     }
     $txt = $out -join ' '
     if ($txt -notmatch 'Success') {
@@ -184,7 +187,7 @@ function Restore-OriginalApks([string]$Dir, [string]$Abi) {
 function Set-PatchedMark([string]$Pkg, [string]$Abi, $Result, [string]$OrigDir) {
     $prof = Update-AppProfile $Pkg -Force
     if (-not $prof) { return $null }
-    $mark = [pscustomobject]@{ Abi = $Abi; Addr = "$($Result.addr)"; How = "$($Result.how)"; Signature = $prof.Signature
+    $mark = [pscustomobject]@{ Abi = $Abi; Addr = "$($Result.addr)"; How = "$($Result.how)"; ImpellerOff = [bool]$Result.impeller_off; Signature = $prof.Signature
         VersionCode = $prof.VersionCode; Original = (Get-RelPath $OrigDir); Date = (Get-Date -Format 's') }
     $prof | Add-Member -NotePropertyName Patched -NotePropertyValue $mark -Force
     $prof | Add-Member -NotePropertyName HookMode -NotePropertyValue 'none' -Force
@@ -202,11 +205,20 @@ function Invoke-PatchApk($Prof) {
         Warn "patch-apk chỉ dành cho app Flutter (app này: $($Prof.Framework)). App Java/Kotlin dùng hook Frida hoặc CA hệ thống."
         return $null
     }
+    $repatch = $null
     if (Test-AppPatched $Prof) {
-        Ok "App đang cài đã là bản patch ($($Prof.Patched.Abi), hàm $($Prof.Patched.Addr)). Không cần patch lại."
-        return $Prof
+        $imp = 'bật'
+        if ($Prof.Patched.PSObject.Properties['ImpellerOff'] -and $Prof.Patched.ImpellerOff) { $imp = 'tắt' }
+        Ok "App đang cài đã là bản patch ($($Prof.Patched.Abi), hàm $($Prof.Patched.Addr), Impeller $imp)."
+        if (-not (Ask-YesNo 'Patch lại từ APK gốc (ví dụ để tắt/bật Impeller)?' $false)) { return $Prof }
+        $repatch = Find-OriginalDir $Prof
+        if (-not $repatch) {
+            Bad "Không thấy APK gốc đã lưu (work\apps\$pkg\original-*): chạy Unpatch-apk hoặc cài lại bản gốc trước."
+            return $null
+        }
     }
-    $abi = Get-PatchAbi $Prof
+    $abi = $null
+    if ($repatch) { $abi = $Prof.Patched.Abi } else { $abi = Get-PatchAbi $Prof }
     if (-not $abi) {
         Bad "libflutter.so chỉ có bản $(@($Prof.EngineAbis) -join ', '): chưa hỗ trợ patch tĩnh (chỉ arm64-v8a và x86_64)."
         return $null
@@ -217,18 +229,29 @@ function Invoke-PatchApk($Prof) {
     Info "Sẽ patch lib/$abi/libflutter.so$note"
     $tools = Get-PatchTools
     if (-not $tools) { return $null }
-    $apks = @(Get-AppApks $pkg)
-    if (-not $apks.Count) { Bad "Không kéo được APK của $pkg"; return $null }
-    $orig = Save-OriginalApks $Prof $apks
+    if ($repatch) {
+        $orig = $repatch
+        Info "Patch lại từ APK gốc: $(Get-RelPath $orig)"
+    } else {
+        $apks = @(Get-AppApks $pkg)
+        if (-not $apks.Count) { Bad "Không kéo được APK của $pkg"; return $null }
+        $orig = Save-OriginalApks $Prof $apks
+    }
     $nv = Join-Path (Get-HooksDir) 'nviso-disable-flutter-tls.js'
     if (-not (Test-Path $nv)) { [void](Update-HookSources) }
-    $outDir = Join-Path (Join-Path (Join-Path $script:WorkDir 'apps') $pkg) "patched-$($Prof.VersionCode)"
+    $outDir = Join-Path (Join-Path (Join-Path $script:WorkDir 'apps') $pkg) ('patched-' + ((Split-Path -Leaf $orig) -replace '^original-', ''))
     $helper = Join-Path (Join-Path $script:TMM 'helpers') 'patch_apk.py'
     $args2 = @('-I', $helper, '--abi', $abi, '--out', $outDir, '--java', $tools.Java, '--keytool', $tools.Keytool,
         '--apksigner', $tools.Apksigner, '--keystore', (Get-PatchKeystore), '--extra', (Get-ExtraPatternsFile))
     if (Test-Path $nv) { $args2 += @('--js', $nv) }
+    $translated = [bool]($script:Dev -and $abi -ne $script:Dev.Abi)
+    Hint 'Impeller (bộ vẽ mới của Flutter) có thể làm app crash ngay khi mở khi chạy qua lớp dịch ARM'
+    Hint '(log: Fatal signal 11 SIGSEGV sau dòng "Using the Impeller rendering backend"). Tắt đi thì Flutter dùng Skia.'
+    $noImp = Ask-YesNo 'Tắt Impeller trong AndroidManifest.xml?' $translated
+    $impArg = ''
+    if ($noImp) { $args2 += '--disable-impeller'; $impArg = ' --disable-impeller' }
     $args2 += (Get-ApkList $orig)
-    $disp = "python helpers\patch_apk.py --abi $abi --out $(Get-RelPath $outDir) --apksigner <build-tools>\lib\apksigner.jar --keystore tools\tmm-patch.keystore --js nviso-disable-flutter-tls.js --extra hooks\flutter\extra-patterns.json $(Get-RelPath $orig)\*.apk"
+    $disp = "python helpers\patch_apk.py --abi $abi --out $(Get-RelPath $outDir) --apksigner <build-tools>\lib\apksigner.jar --keystore tools\tmm-patch.keystore --js nviso-disable-flutter-tls.js --extra hooks\flutter\extra-patterns.json$impArg $(Get-RelPath $orig)\*.apk"
     $out = Invoke-Native -Exe (Get-VenvBin 'python') -Arguments $args2 -Display $disp
     $rc = $script:LastExit
     $result = $null
@@ -238,6 +261,7 @@ function Invoke-PatchApk($Prof) {
         } else { Say "     $l" }
     }
     if (-not $result) { $result = [pscustomobject]@{ ok = $false; error = "exit $rc" } }
+    $result | Add-Member -NotePropertyName impeller_off -NotePropertyValue ([bool]$noImp) -Force
     if ($rc -eq 2 -and $result.error -eq 'already') {
         Ok 'libflutter.so của app đang cài đã được patch sẵn: ghi nhận vào profile.'
         return (Set-PatchedMark $pkg $abi $result $orig)
@@ -248,6 +272,14 @@ function Invoke-PatchApk($Prof) {
         return $null
     }
     Ok "Đã patch $($result.lib_apk) tại $($result.addr) ($($result.how)) và ký lại $(@($result.apks).Count) APK"
+    if ($repatch) {
+        Info 'Bản đang cài cũng ký bằng khoá patch: cài đè (-r), giữ dữ liệu app.'
+        if (Install-ApkSet @($result.apks) $abi -Replace) {
+            Ok 'Đã cài đè bản patch mới.'
+            return (Set-PatchedMark $pkg $abi $result $orig)
+        }
+        Warn 'Cài đè không được, phải gỡ rồi cài lại.'
+    }
     Warn "Bước tiếp theo GỠ app ${pkg}: mất dữ liệu app (đăng nhập, cache, file đã tải)."
     if (-not (Ask-YesNo 'Gỡ app gốc và cài bản patch?' $false)) {
         Info "Chưa cài. APK đã patch nằm ở $(Get-RelPath $outDir), cài tay:"
@@ -265,6 +297,7 @@ function Invoke-PatchApk($Prof) {
             Say "     adb install-multiple -g --abi $abi (các file .apk trong $(Get-RelPath $orig))" 'Yellow'
         }
         Hint 'Lỗi INSTALL_PARSE_FAILED_NO_CERTIFICATES / INVALID_APK: thử build-tools mới hơn, hoặc gửi log để kiểm tra.'
+        if ($noImp) { Hint 'Lỗi INSTALL_PARSE_FAILED_* về manifest: chạy lại patch-apk và trả lời "n" ở câu tắt Impeller.' }
         return $null
     }
     Ok 'Đã cài bản patch.'

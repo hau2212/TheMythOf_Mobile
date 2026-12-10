@@ -167,6 +167,13 @@ và Build-Tools (thiếu thì script cài `build-tools;35.0.0` bằng sdkmanager
 
 Về bản gốc: **11. Unpatch-apk** (`.\mobile.ps1 unpatch-apk`), cũng phải gỡ bản patch trước.
 
+**App Flutter crash ngay khi mở qua lớp dịch ARM** (logcat: `Using the Impeller rendering backend` rồi
+`Fatal signal 11 (SIGSEGV)` trong vùng `<anonymous:...>`): patch-apk hỏi thêm **Tắt Impeller** (mặc định *có* khi app chạy
+qua lớp dịch). Script thêm `<meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="false"/>`
+vào `AndroidManifest.xml` (sửa thẳng binary XML bằng `helpers\axml.py`), Flutter sẽ vẽ bằng Skia thay Impeller.
+Chạy patch-apk lần nữa trên app đã patch thì script patch lại **từ APK gốc đã lưu** và cài đè `-r` (cùng khoá ký, giữ dữ liệu),
+dùng để bật/tắt Impeller mà không phải gỡ app.
+
 Giới hạn, nên biết trước:
 - **Đây là đóng gói lại (repackaging)**, kỹ thuật chuẩn trong kiểm thử mobile (OWASP MASTG-TECH-0026; reFlutter,
   objection `patchapk` cũng làm vậy). Ghi rõ trong báo cáo là kiểm thử trên bản đã patch, ký lại.
@@ -210,6 +217,7 @@ config.json                  cấu hình
 lib\                         Common, Device (adb/root/rootAVD), Burp (CA), App, Frida, Redirect (iptables), Patch (patch-apk), Stages
 helpers\flutter_scan.py      kiểm tra/tìm pattern libflutter.so (chỉ dùng thư viện chuẩn Python)
 helpers\patch_apk.py         patch-apk: patch libflutter.so, đóng gói + ký lại APK (dùng chung Windows/Linux)
+helpers\axml.py              sửa AndroidManifest.xml dạng binary (thêm/sửa meta-data, vd tắt Impeller)
 hooks\flutter\extra-patterns.json   pattern Flutter bổ sung
 hooks\custom\                script Frida của bạn
 apps\                        thả .apk/.apks/.xapk vào đây

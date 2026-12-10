@@ -41,6 +41,7 @@ Chạy `.\mobile.ps1 check` để xem giai đoạn nào đang FAIL. Chi tiết l
 | patch-apk: `Khong tim duoc ssl_verify_peer_cert` | bản libflutter.so lạ | gửi file `libflutter.so` (trong `work/apps/<pkg>/`) để thêm pattern |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | cài bản patch đè bản gốc (khác chữ ký) | phải `adb uninstall <PKG>` trước (script tự làm, có hỏi) |
 | `INSTALL_PARSE_FAILED_NO_CERTIFICATES` | APK chưa ký / ký thiếu split | ký lại **tất cả** APK cùng một khoá; script cài lại bản gốc nếu cài bản patch lỗi |
+| App Flutter arm64 crash ngay khi mở dù đã cài `--abi arm64-v8a`: `Fatal signal 11 (SIGSEGV)` ở `<anonymous:...>` ngay sau `Using the Impeller rendering backend` | Impeller chạy qua lớp dịch ARM (`ndk_translation`) bị lỗi | patch-apk, trả lời `y` ở câu **Tắt Impeller**. Vẫn crash: cập nhật Emulator + system image, thử API 35/36; cuối cùng là APK có lib x86_64 hoặc máy thật arm64 |
 | Bản patch mở ra tự thoát / báo bị sửa đổi | app có anti-tamper / kiểm tra chữ ký | unpatch-apk về bản gốc; cần bypass kiểm tra chữ ký (ngoài phạm vi script) hoặc máy thật arm64 |
 | Bản patch: Burp vẫn báo lỗi TLS ở vài host | request đó đi qua Java (Firebase, WebView), không qua Dart | kiểm tra CA Burp trong system store (giai đoạn cert); pin Java thì cần hook Java |
 

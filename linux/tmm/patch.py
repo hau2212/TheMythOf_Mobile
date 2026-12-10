@@ -108,11 +108,12 @@ def list_apks(d):
     return sorted(os.path.join(d, f) for f in os.listdir(d) if f.endswith('.apk')) if os.path.isdir(d) else []
 
 
-def install_set(apks, abi):
+def install_set(apks, abi, replace=False):
+    flags = ['-r', '-g'] if replace else ['-g']
     if len(apks) == 1:
-        out = D.adb('install', '-g', '--abi', abi, apks[0], timeout=600)
+        out = D.adb('install', *flags, '--abi', abi, apks[0], timeout=600)
     else:
-        out = D.adb('install-multiple', '-g', '--abi', abi, *apks, timeout=900)
+        out = D.adb('install-multiple', *flags, '--abi', abi, *apks, timeout=900)
     txt = ' '.join(out)
     if 'Success' not in txt:
         m = re.search(r'(INSTALL_[A-Z_]+[^\]]*)', txt)
@@ -143,11 +144,17 @@ def patch_app(prof):
         C.warn('patch-apk chỉ dành cho app Flutter (app này: %s). App Java/Kotlin dùng hook Frida hoặc CA hệ thống.'
                % prof.get('Framework'))
         return None
+    repatch = None
     if is_patched(prof):
-        C.ok('App đang cài đã là bản patch (%s, hàm %s). Không cần patch lại.' % (prof['Patched'].get('Abi'),
-                                                                              prof['Patched'].get('Addr')))
-        return prof
-    abi = choose_abi(prof)
+        C.ok('App đang cài đã là bản patch (%s, hàm %s, Impeller %s).' % (
+            prof['Patched'].get('Abi'), prof['Patched'].get('Addr'), 'tắt' if prof['Patched'].get('ImpellerOff') else 'bật'))
+        if not C.ask_yes_no('Patch lại từ APK gốc (ví dụ để tắt/bật Impeller)?', False):
+            return prof
+        repatch = find_original(prof)
+        if not repatch:
+            C.bad('Không thấy APK gốc đã lưu (work/apps/%s/original-*): chạy unpatch-apk hoặc cài lại bản gốc trước.' % pkg)
+            return None
+    abi = (prof.get('Patched') or {}).get('Abi') if repatch else choose_abi(prof)
     if not abi:
         C.bad('libflutter.so chỉ có bản %s: chưa hỗ trợ patch tĩnh (chỉ arm64-v8a và x86_64).'
               % ', '.join(prof.get('EngineAbis') or ['?']))
@@ -157,24 +164,34 @@ def patch_app(prof):
     tools = ensure_tools()
     if not tools:
         return None
-    apks = A.pull_apks(pkg)
-    if not apks:
-        C.bad('Không kéo được APK của %s' % pkg)
-        return None
-    orig = save_originals(prof, apks)
+    if repatch:
+        orig = repatch
+        C.info('Patch lại từ APK gốc: %s' % os.path.relpath(orig, C.ROOT))
+    else:
+        apks = A.pull_apks(pkg)
+        if not apks:
+            C.bad('Không kéo được APK của %s' % pkg)
+            return None
+        orig = save_originals(prof, apks)
     nv = os.path.join(F.hooks_dir(), 'nviso-disable-flutter-tls.js')
     if not os.path.exists(nv):
         F.update_hook_sources()
-    out_dir = os.path.join(C.WORK, 'apps', pkg, 'patched-%s' % prof['VersionCode'])
+    out_dir = os.path.join(C.WORK, 'apps', pkg, 'patched-%s' % os.path.basename(orig).replace('original-', ''))
     args = [sys.executable, '-I', helper(), '--abi', abi, '--out', out_dir, '--java', tools['java'],
             '--keytool', tools['keytool'], '--apksigner', tools['apksigner'], '--keystore', keystore(),
             '--extra', F.extra_patterns_file()]
     if os.path.exists(nv):
         args += ['--js', nv]
+    translated = abi != (D.S['dev'] or {}).get('abi')
+    C.hint('Impeller (bộ vẽ mới của Flutter) có thể làm app crash ngay khi mở khi chạy qua lớp dịch ARM')
+    C.hint('(log: Fatal signal 11 SIGSEGV sau dòng "Using the Impeller rendering backend"). Tắt đi thì Flutter dùng Skia.')
+    no_imp = C.ask_yes_no('Tắt Impeller trong AndroidManifest.xml?', translated)
+    if no_imp:
+        args.append('--disable-impeller')
     args += list_apks(orig)
     out = C.run(args, display='python3 helpers/patch_apk.py --abi %s --out %s --apksigner <build-tools>/lib/apksigner.jar '
-                '--keystore tools/tmm-patch.keystore --js nviso-disable-flutter-tls.js --extra hooks/flutter/extra-patterns.json %s/*.apk'
-                % (abi, os.path.relpath(out_dir, C.ROOT), os.path.relpath(orig, C.ROOT)), timeout=1800)
+                '--keystore tools/tmm-patch.keystore --js nviso-disable-flutter-tls.js --extra hooks/flutter/extra-patterns.json%s %s/*.apk'
+                % (abi, os.path.relpath(out_dir, C.ROOT), ' --disable-impeller' if no_imp else '', os.path.relpath(orig, C.ROOT)), timeout=1800)
     rc = C.LAST_EXIT[0]
     result = {}
     for l in out:
@@ -185,6 +202,7 @@ def patch_app(prof):
                 pass
         else:
             C.say('     ' + l)
+    result['impeller_off'] = no_imp
     if rc == 2 and result.get('error') == 'already':
         C.ok('libflutter.so của app đang cài đã được patch sẵn: ghi nhận vào profile.')
         return mark_patched(pkg, abi, result, orig)
@@ -194,6 +212,12 @@ def patch_app(prof):
             C.hint('Không tìm được ssl_verify_peer_cert: gửi libflutter.so (work/apps/%s/) để thêm pattern.' % pkg)
         return None
     C.ok('Đã patch %s tại %s (%s) và ký lại %d APK' % (result['lib_apk'], result['addr'], result['how'], len(result['apks'])))
+    if repatch:
+        C.info('Bản đang cài cũng ký bằng khoá patch: cài đè (-r), giữ dữ liệu app.')
+        if install_set(result['apks'], abi, replace=True):
+            C.ok('Đã cài đè bản patch mới.')
+            return mark_patched(pkg, abi, result, orig)
+        C.warn('Cài đè không được, phải gỡ rồi cài lại.')
     C.warn('Bước tiếp theo GỠ app %s: mất dữ liệu app (đăng nhập, cache, file đã tải).' % pkg)
     if not C.ask_yes_no('Gỡ app gốc và cài bản patch?', False):
         C.info('Chưa cài. APK đã patch nằm ở %s, cài tay:' % os.path.relpath(out_dir, C.ROOT))
@@ -211,6 +235,8 @@ def patch_app(prof):
             C.ok('Đã cài lại bản gốc.')
         C.hint('Lỗi INSTALL_PARSE_FAILED_NO_CERTIFICATES / INVALID_APK: thử build-tools mới hơn; '
                'INSTALL_FAILED_INVALID_APK về .so: báo lại kèm log.')
+        if no_imp:
+            C.hint('Lỗi INSTALL_PARSE_FAILED_* về manifest: chạy lại patch-apk và trả lời "n" ở câu tắt Impeller.')
         return None
     C.ok('Đã cài bản patch.')
     return mark_patched(pkg, abi, result, orig)
@@ -221,6 +247,7 @@ def mark_patched(pkg, abi, result, orig):
     if not prof:
         return None
     prof['Patched'] = {'Abi': abi, 'Addr': result.get('addr'), 'How': result.get('how'),
+                       'ImpellerOff': bool(result.get('impeller_off')),
                        'Signature': prof.get('Signature', ''), 'VersionCode': prof.get('VersionCode'),
                        'Original': os.path.relpath(orig, C.ROOT), 'Date': time.strftime('%Y-%m-%dT%H:%M:%S')}
     prof['HookMode'] = 'none'
