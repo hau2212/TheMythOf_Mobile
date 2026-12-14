@@ -94,6 +94,7 @@ Chỉ có những việc sau là bạn phải làm tay, và script sẽ dừng l
 .\mobile.ps1 flutter-scan    tự tìm pattern mới khi Flutter báo "could not be located"
 .\mobile.ps1 patch-apk       patch libflutter.so trong APK (app Flutter mà Frida không hook được), cài bản patch
 .\mobile.ps1 unpatch-apk     cài lại bản gốc đã lưu lúc patch
+.\mobile.ps1 antidetect     tự vượt kiểm tra root / máy ảo của app (quét + ẩn + ghi audit)
 .\mobile.ps1 clean           gỡ iptables, tắt frida-server, gỡ proxy hệ thống
 .\mobile.ps1 prefetch        tải trước mọi công cụ (để dùng khi không có mạng)
 .\mobile.ps1 update-hooks    tải lại script hook mới nhất
@@ -279,6 +280,7 @@ tools\ logs\ work\ profiles\ state.json   sinh ra khi chạy (không commit)
 
 - [docs/HUONG_DAN_THU_CONG.md](docs/HUONG_DAN_THU_CONG.md): làm toàn bộ bằng tay, không cần script (có phần bẫy quoting của PowerShell và phần app arm64).
 - [docs/LOI_THUONG_GAP.md](docs/LOI_THUONG_GAP.md): bảng lỗi, nguyên nhân và cách sửa.
+- [docs/CHONG_PHAT_HIEN.md](docs/CHONG_PHAT_HIEN.md): vượt kiểm tra root / máy ảo (anti-detect), file audit, workspace giữ cấu hình qua lần cài lại máy ảo.
 - [docs/LINUX.md](docs/LINUX.md): bản Linux — dựng môi trường từ con số 0, chọn máy ảo, lỗi riêng của Linux (KVM, venv...).
 
 ## Ghi công

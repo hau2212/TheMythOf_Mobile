@@ -20,7 +20,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('menu', 'auto', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan', 'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk')]
+    [ValidateSet('menu', 'auto', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan', 'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk', 'antidetect')]
     [string]$Action = 'menu',
     [string]$Package,
     [string]$Serial,
@@ -42,7 +42,7 @@ if ($env:OS -eq 'Windows_NT') {
     Get-ChildItem -Path $PSScriptRoot -Recurse -File -Include '*.ps1', '*.cmd', '*.py' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
 }
 
-foreach ($f in @('Common', 'Device', 'Burp', 'App', 'Frida', 'Redirect', 'Patch', 'Stages', 'Dashboard')) {
+foreach ($f in @('Common', 'Device', 'Burp', 'App', 'Frida', 'Redirect', 'Patch', 'AntiDetect', 'Stages', 'Dashboard')) {
     . (Join-Path (Join-Path $PSScriptRoot 'lib') "$f.ps1")
 }
 
@@ -145,6 +145,15 @@ function Invoke-Action([string]$Name) {
                     }
                 }
             }
+            'antidetect' {
+                if (Invoke-Pipeline 'base' 'auto') {
+                    if (Invoke-Stage $script:StageDefs['app'] 'auto') {
+                        $script:CurStage = 'antidetect'
+                        Title 'Anti-detect: tu vuot kiem tra root / may ao'
+                        [void](Invoke-AntiDetect 'all')
+                    }
+                }
+            }
             'clean' {
                 if (Invoke-Pipeline 'base' 'auto') {
                     $script:CurStage = 'clean'
@@ -223,11 +232,12 @@ function Show-Menu {
         Say '   9. Prefetch      tải trước toàn bộ công cụ'
         Say '  10. Patch-apk     patch libflutter.so trong APK (Flutter mà Frida không hook được)'
         Say '  11. Unpatch-apk   cài lại bản gốc của app đã patch'
+        Say '  12. Anti-detect   tự vượt kiểm tra root / máy ảo (ghi audit)'
         Say '   0. Thoát'
         $a = Read-Host '  Chọn'
-        $map = @{ '1' = 'auto'; '2' = 'resume'; '3' = 'check'; '4' = 'learn'; '5' = 'app'; '6' = 'hook'; '7' = 'flutter-scan'; '8' = 'clean'; '9' = 'prefetch'; '10' = 'patch-apk'; '11' = 'unpatch-apk' }
+        $map = @{ '1' = 'auto'; '2' = 'resume'; '3' = 'check'; '4' = 'learn'; '5' = 'app'; '6' = 'hook'; '7' = 'flutter-scan'; '8' = 'clean'; '9' = 'prefetch'; '10' = 'patch-apk'; '11' = 'unpatch-apk'; '12' = 'antidetect' }
         if ($a -eq '0' -or $a -eq 'q') { return }
-        if ($map.ContainsKey("$a")) { Invoke-Action $map["$a"] } else { Warn 'Chọn 0-11' }
+        if ($map.ContainsKey("$a")) { Invoke-Action $map["$a"] } else { Warn 'Chọn 0-12' }
     }
 }
 

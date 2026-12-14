@@ -210,6 +210,25 @@
         "Script hook cũ không còn tác dụng với app mới."
       ],
       "you": []
+    },
+    "antidetect": {
+      "name": "Anti-detect",
+      "short": "tự vượt kiểm tra root / máy ảo / Frida của app",
+      "what": [
+        "Tự kéo APK về, quét xem app dùng gì để phát hiện: RootBeer, freeRASP/Talsec, Play Integrity, RASP thương mại (Promon, Appdome, LIAPP...), các package Dart (safe_device...).",
+        "Ẩn root bằng Magisk (đặt script đổi prop máy ảo -> máy thật vào service.d, thêm app vào DenyList nếu có), nạp sẵn hooks/antidetect/tmm-antidetect.js để chạy cùng unpinning.",
+        "Chạy thử app, đọc log Frida + logcat, chấm điểm và ghi file audit JSON (work/antidetect/<app>/) cho người/Claude đọc khi thất bại.",
+        "Lưu cấu hình theo app ở work/antidetect/<app>/ (ngoài máy ảo); xoá & cài lại máy ảo xong chỉ cần chạy reattach."
+      ],
+      "when": [
+        "App phát hiện máy đã root hoặc là máy ảo rồi chặn / tự thoát.",
+        "Chạy sau giai đoạn redirect, cùng lúc với hook unpinning."
+      ],
+      "you": [
+        "Chỉ dùng cho app trong phạm vi được phép kiểm thử; app production gửi traffic ra server thật.",
+        "Nếu audit báo RASP native hoặc Play Integrity: cần điện thoại thật arm64, hoặc xin build tắt bảo vệ / whitelist thiết bị.",
+        "Ghi trong báo cáo: đã can thiệp cơ chế chống phát hiện (MASVS-RESILIENCE)."
+      ]
     }
   },
   "stages": {

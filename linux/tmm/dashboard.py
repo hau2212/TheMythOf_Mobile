@@ -14,7 +14,7 @@ BOARD_STAGES = ['host', 'java', 'sdk', 'kvm', 'avd', 'device', 'root', 'burp', '
 NEEDS = {'sdk': ['java'], 'avd': ['sdk'], 'device': ['sdk'], 'root': ['device'], 'cert': ['device', 'root', 'burp'],
          'app': ['device'], 'frida': ['root', 'app'], 'redirect': ['root', 'app']}
 GROUPS = [('CHẠY', [('1', 'auto'), ('3', 'resume'), ('8', 'hook')]),
-          ('APP', [('7', 'app'), ('12', 'patch-apk'), ('13', 'unpatch-apk'), ('9', 'flutter-scan')]),
+          ('APP', [('7', 'app'), ('12', 'patch-apk'), ('13', 'unpatch-apk'), ('14', 'antidetect'), ('9', 'flutter-scan')]),
           ('MÔI TRƯỜNG / MÁY ẢO', [('2', 'setup'), ('6', 'avd')]),
           ('KIỂM TRA / HỌC', [('4', 'check'), ('5', 'learn')]),
           ('DỌN / CHUẨN BỊ', [('10', 'clean'), ('11', 'prefetch')])]

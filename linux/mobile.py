@@ -25,7 +25,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from tmm import app as A          # noqa: E402
+from tmm import antidetect as AD,  app as A          # noqa: E402
 from tmm import common as C       # noqa: E402
 from tmm import device as D       # noqa: E402
 from tmm import frida as F        # noqa: E402
@@ -35,7 +35,7 @@ from tmm import redirect as R     # noqa: E402
 from tmm import sdk as K          # noqa: E402
 from tmm import stages as S       # noqa: E402
 
-ACTIONS = ['menu', 'auto', 'setup', 'avd', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan',
+ACTIONS = ['menu', 'auto', 'setup', 'avd', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan', 'antidetect',
            'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk']
 
 
@@ -106,6 +106,13 @@ def action(name):
                     C.title('flutter-scan: tìm pattern ssl_verify_peer_cert')
                     okk = S.flutter_scan()
                     C.add_report('flutter-scan', 'flutter-scan', 'OK' if okk else 'FAIL', 'hooks/flutter/extra-patterns.json')
+        elif name == 'antidetect':
+            if S.pipeline('base', 'auto'):
+                D.device_info()
+                if S.invoke(S.STAGES['app'], 'auto'):
+                    C.CUR_STAGE[0] = 'antidetect'
+                    C.title('Anti-detect: tự vượt kiểm tra root / máy ảo')
+                    AD.run('all')
         elif name in ('patch-apk', 'unpatch-apk'):
             if S.invoke(S.STAGES['java'], 'auto') and S.pipeline('base', 'auto'):
                 D.device_info()
