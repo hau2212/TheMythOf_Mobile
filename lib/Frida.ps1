@@ -121,6 +121,16 @@ function Get-FridaServerState {
 function Set-FridaServerArch([string]$Arch, [string]$Version) {
     $remote = "/data/local/tmp/frida-server-$Arch"
     $have = ((AdbQ shell ls $remote) -join '')
+    if ($have -notmatch 'No such file') {
+        # Ban cu tren may ao (vd 17.31.0) ma frida tren host da len 17.31.1 -> xoa de day ban khop
+        $oldVer = ((AdbQ shell $remote --version) -join ' ').Trim()
+        if ($oldVer -ne $Version) {
+            Info "frida-server-$Arch tren may ao la ban '$oldVer', can $Version -> tai + day ban moi"
+            Invoke-Root 'pkill -f frida-server' | Out-Null
+            Invoke-Root "rm -f $remote" | Out-Null
+            $have = 'No such file'
+        }
+    }
     if ($have -match 'No such file') {
         $devArch = ''
         if ($script:Dev) { $devArch = Get-FridaArch $script:Dev.Abi }

@@ -37,6 +37,7 @@ Chạy `.\mobile.ps1 check` để xem giai đoạn nào đang FAIL. Chi tiết l
 | Chữ tiếng Việt bị lỗi font | console cũ | dùng Windows Terminal; `Start.cmd` đã đặt `chcp 65001` |
 | App Flutter chỉ có thư viện arm64 | emulator x86_64 chạy app qua lớp dịch ARM | patch-apk (menu 10 Windows / 12 Linux), hoặc bản APK có x86_64, hoặc máy thật |
 | Có `lib/x86_64/` mà app Flutter vẫn crash khi mở | thư mục đó chỉ có lib plugin, không có `libflutter.so`; Android vẫn chọn x86_64 | giai đoạn app tự cài đè `--abi arm64-v8a`; rồi patch-apk |
+| `frida-server X khác client Y` lặp mãi dù chọn `a` | bản cũ: máy ảo còn file `frida-server-<arch>` version cũ, script chỉ đổi symlink | đã sửa: script kiểm tra version của file đó, khác thì xoá, tải đúng version client rồi đẩy lại. Làm tay: `adb shell su -c 'rm -f /data/local/tmp/frida-server-x86_64'` rồi chạy lại |
 | patch-apk: `Thiếu apksigner.jar` | chưa cài Android SDK Build-Tools | SDK Manager > SDK Tools > Android SDK Build-Tools (script tự hỏi cài bằng sdkmanager) |
 | patch-apk: `Khong tim duoc ssl_verify_peer_cert` | bản libflutter.so lạ | gửi file `libflutter.so` (trong `work/apps/<pkg>/`) để thêm pattern |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | cài bản patch đè bản gốc (khác chữ ký) | phải `adb uninstall <PKG>` trước (script tự làm, có hỏi) |

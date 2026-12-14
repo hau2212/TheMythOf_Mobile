@@ -104,7 +104,16 @@ def set_server_arch(arch, version):
     """Giữ mỗi bản ở /data/local/tmp/frida-server-<arch>, symlink /data/local/tmp/frida-server sang bản cần dùng."""
     from .app import frida_arch
     remote = '/data/local/tmp/frida-server-' + arch
-    if 'No such file' in ''.join(D.adbq('shell', 'ls', remote)):
+    missing = 'No such file' in ''.join(D.adbq('shell', 'ls', remote))
+    if not missing:
+        # Bản cũ trên máy ảo (vd 17.31.0) mà frida trên host đã lên 17.31.1 -> xoá để đẩy bản khớp
+        old = ' '.join(D.adbq('shell', remote, '--version')).strip()
+        if old != version:
+            C.info('frida-server-%s trên máy ảo là bản %r, cần %s -> tải + đẩy bản mới' % (arch, old, version))
+            D.root_cmd('pkill -f frida-server')
+            D.root_cmd('rm -f ' + remote)
+            missing = True
+    if missing:
         dev_arch = frida_arch((D.S['dev'] or {}).get('abi', ''))
         plain = not ''.join(D.adbq('shell', 'readlink', '/data/local/tmp/frida-server')).strip()
         cur_ver = ' '.join(D.adbq('shell', '/data/local/tmp/frida-server', '--version')).strip()
