@@ -6,6 +6,31 @@ Lệnh nào script cũng in ra màn hình, nên bạn học được cách tự 
 
 > Chỉ dùng cho app bạn được phép kiểm thử (lab, app của mình, dự án pentest có ủy quyền).
 
+## Xem nhanh
+
+[![Toolkit làm gì: app trên máy ảo, iptables, Burp, server; CA hệ thống cho Java, Frida hoặc patch-apk cho Flutter](docs/img/guide-flow.png)](https://hau2212.github.io/TheMythOf_Mobile/)
+
+**Trang hướng dẫn tương tác** (bấm từng khối, từng giai đoạn, chọn tình huống để biết nên chạy gì):
+[https://hau2212.github.io/TheMythOf_Mobile/](https://hau2212.github.io/TheMythOf_Mobile/) · bản dự phòng: [raw.githack](https://raw.githack.com/hau2212/TheMythOf_Mobile/main/docs/guide.html) · offline: `docs/guide.html` (hoặc gõ `g` trong script).
+
+<details>
+<summary><b>Các giai đoạn script chạy</b></summary>
+
+![9 giai đoạn: công cụ, máy ảo, root, Burp, CA, app, frida-server, iptables, mở app](docs/img/guide-stages.png)
+</details>
+
+<details>
+<summary><b>Gặp lỗi: chọn tình huống để biết nguyên nhân và cách sửa</b></summary>
+
+![Bảng tình huống: Burp không thấy request, lỗi TLS, app crash, Frida lỗi, bắt cập nhật...](docs/img/guide-troubleshoot.png)
+</details>
+
+<details>
+<summary><b>App Flutter: Frida hay patch-apk?</b></summary>
+
+![Sơ đồ quyết định cho app Flutter](docs/img/guide-flutter.png)
+</details>
+
 Có hai bản, dùng chung `config.json`, `hooks/`, `helpers/`, `apps/`:
 
 | | Windows | Linux |
