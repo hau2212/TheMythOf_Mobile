@@ -113,6 +113,11 @@ Tắt cả máy Linux thì sau khi mở lại: `./start.sh resume` — nó bật
 
 Các lỗi về Burp, iptables, Flutter, app arm64, patch-apk: xem [LOI_THUONG_GAP.md](LOI_THUONG_GAP.md) (giống bản Windows).
 
+## Màn hình chính
+
+`./start.sh` mở màn hình chính giống bản Windows (xem README, mục *Màn hình chính*): bảng trạng thái 12 giai đoạn,
+dòng ĐỀ XUẤT (Enter để chạy), menu theo nhóm, `?số` / `s số` / `e` / `h` / `g` / `r` để xem giải thích.
+
 ## patch-apk
 
 Giống bản Windows (xem phần *patch-apk* trong README): menu **12. Patch-apk** / **13. Unpatch-apk**, hoặc trả lời `y` khi

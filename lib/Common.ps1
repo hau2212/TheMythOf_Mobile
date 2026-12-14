@@ -88,8 +88,9 @@ function Write-TmmLog([string]$Text) {
     try { [IO.File]::AppendAllText($script:LogFile, $Text + "`r`n", $script:Utf8NoBom) } catch { }
 }
 
+$script:Silent = $false
 function Say([string]$Msg, [string]$Color = 'Gray') {
-    Write-Host $Msg -ForegroundColor $Color
+    if (-not $script:Silent) { Write-Host $Msg -ForegroundColor $Color }
     Write-TmmLog $Msg
 }
 function Ok([string]$m)   { Say "  [ OK ] $m" 'Green' }

@@ -228,7 +228,7 @@ def show_warnings(prof):
         C.hint('Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.')
         C.hint('Chế độ không Frida cũng không giải mã được: Dart không dùng CA hệ thống.')
         C.hint('Script sẽ chỉ ép traffic sang Burp (để bạn thấy host/kết nối) và KHÔNG chạy Frida.')
-        C.hint('Để đọc được HTTPS: chạy patch-apk (menu 12 / ./start.sh patch-apk) - patch libflutter.so arm64 trong APK,')
+        C.hint('Để đọc được HTTPS (nếu app vẫn MỞ ĐƯỢC qua lớp dịch): patch-apk (menu 12) - patch libflutter.so arm64 trong APK,')
         C.hint('hoặc xin bản APK có lib x86_64 (universal), hoặc dùng máy Android thật arm64.')
         return
     if prof.get('Translated'):
@@ -341,3 +341,63 @@ def select_app():
         if len(m) == 1:
             return m[0]
         C.warn('%d app khớp %r' % (len(m), f))
+
+
+# ------------------------------------------------------------------ thử mở app, đọc logcat đoán lý do crash
+def test_launch(pkg, wait=8):
+    """Mở app bình thường (không Frida), đợi vài giây. Trả về dict running/kind/lines/pid.
+    kind: running | java | translation | native | missinglib | frida | unknown"""
+    C.info('Thử mở %s (không Frida) rồi đợi %d giây xem app có tự tắt không...' % (pkg, wait))
+    D.adb('shell', 'am', 'force-stop', pkg)
+    D.adb('logcat', '-c')
+    D.adb('shell', 'monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1')
+    time.sleep(wait)
+    pid = ' '.join(D.adbq('shell', 'pidof', pkg)).strip()
+    if pid:
+        return {'running': True, 'kind': 'running', 'lines': [], 'pid': pid}
+    log = D.adbq('logcat', '-d', timeout=60)
+    rx = re.compile(r'FATAL EXCEPTION|AndroidRuntime: |Fatal signal|ndk_translation|dlopen failed|UnsatisfiedLinkError|'
+                    r'EM_AARCH64|Impeller|backtrace:|#0[0-3] pc|Abort message|has died')
+    keep = [l for l in log if rx.search(l)][-25:]
+    txt = '\n'.join(keep)
+    if 'EM_AARCH64' in txt:
+        kind = 'frida'
+    elif 'dlopen failed' in txt or 'UnsatisfiedLinkError' in txt:
+        kind = 'missinglib'
+    elif 'FATAL EXCEPTION' in txt:
+        kind = 'java'
+    elif 'Fatal signal' in txt and 'ndk_translation' in txt:
+        kind = 'translation'
+    elif 'Fatal signal' in txt:
+        kind = 'native'
+    else:
+        kind = 'unknown'
+    return {'running': False, 'kind': kind, 'lines': keep, 'pid': ''}
+
+
+def show_launch_diagnosis(t):
+    if t['running']:
+        C.ok('App đang chạy (pid %s).' % t['pid'])
+        return
+    C.bad('App đã tự tắt (crash) sau khi mở.')
+    for l in t['lines'][-12:]:
+        C.say('       ' + l, 'dgray')
+    k = t['kind']
+    if k == 'translation':
+        C.warn('Crash xảy ra trong lớp dịch ARM (ndk_translation) của máy ảo: lib arm64 của app không chạy được trên máy ảo này.')
+        C.hint('patch-apk / Frida đều KHÔNG cứu được vì app chết trước khi kịp làm gì.')
+        C.hint('Hướng xử lý: xin bản APK có lib x86_64 (universal), dùng điện thoại thật arm64, hoặc thử image máy ảo mới hơn.')
+    elif k == 'missinglib':
+        C.warn('Thiếu thư viện .so cho kiến trúc Android đang chọn (lệch kiến trúc).')
+        C.hint('Chạy auto/hook: giai đoạn app sẽ đề nghị cài đè với --abi arm64-v8a.')
+    elif k == 'frida':
+        C.warn('Còn Frida (sai kiến trúc) bám vào app.')
+        C.hint('Chạy hook: script tự đổi frida-server hoặc chuyển chế độ không Frida.')
+    elif k == 'java':
+        C.warn('App crash ở tầng Java (FATAL EXCEPTION). Đọc dòng "Caused by" ở trên: có thể app phát hiện root/emulator '
+               'hoặc thiếu Google Play services.')
+    elif k == 'native':
+        C.warn('App crash trong thư viện native (không phải lớp dịch).')
+        C.hint('Có thể app phát hiện root / sửa đổi (anti-tamper), hoặc bản patch hỏng: thử unpatch-apk.')
+    else:
+        C.warn('Không đọc được lý do trong logcat. Xem toàn bộ: adb logcat -d > crash.txt')

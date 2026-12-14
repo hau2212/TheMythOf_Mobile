@@ -2,7 +2,7 @@
   TheMythOf_Mobile - bắt HTTPS của app Android (kể cả Flutter) qua Burp Suite trên emulator.
 
   Double-click Start.cmd để mở menu, hoặc chạy trực tiếp:
-    .\mobile.ps1                 menu
+    .\mobile.ps1                 màn hình chính: bảng trạng thái + đề xuất bước tiếp + giải thích (?số, e, h)
     .\mobile.ps1 auto            chạy từ đầu đến cuối, dừng ở bước cần bạn làm tay
     .\mobile.ps1 resume          sau khi tắt/mở máy ảo: kiểm tra + khôi phục cấu hình bị mất
     .\mobile.ps1 check           chỉ kiểm tra, không sửa gì
@@ -42,7 +42,7 @@ if ($env:OS -eq 'Windows_NT') {
     Get-ChildItem -Path $PSScriptRoot -Recurse -File -Include '*.ps1', '*.cmd', '*.py' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
 }
 
-foreach ($f in @('Common', 'Device', 'Burp', 'App', 'Frida', 'Redirect', 'Patch', 'Stages')) {
+foreach ($f in @('Common', 'Device', 'Burp', 'App', 'Frida', 'Redirect', 'Patch', 'Stages', 'Dashboard')) {
     . (Join-Path (Join-Path $PSScriptRoot 'lib') "$f.ps1")
 }
 
@@ -232,4 +232,4 @@ function Show-Menu {
 }
 
 Say "TheMythOf_Mobile | log: $($script:LogFile)" 'DarkGray'
-if ($Action -eq 'menu') { Show-Menu } else { Invoke-Action $Action }
+if ($Action -eq 'menu') { Show-Dashboard } else { Invoke-Action $Action }

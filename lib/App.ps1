@@ -232,7 +232,7 @@ function Show-AppWarnings($Prof) {
         Hint 'Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.'
         Hint 'Chế độ không Frida cũng không giải mã được: Dart không dùng CA hệ thống.'
         Hint 'Script sẽ chỉ ép traffic sang Burp (để bạn thấy host/kết nối) và KHÔNG chạy Frida.'
-        Hint 'Để đọc được HTTPS: chạy Patch-apk (menu 10 / Start.cmd patch-apk) - patch libflutter.so arm64 trong APK,'
+        Hint 'Để đọc được HTTPS (nếu app vẫn MỞ ĐƯỢC qua lớp dịch): Patch-apk (menu 10) - patch libflutter.so arm64 trong APK,'
         Hint 'hoặc xin bản APK có lib x86_64 (universal), hoặc dùng máy Android thật arm64.'
         return
     }
@@ -329,5 +329,48 @@ function Select-App {
         $m = @($list | Where-Object { $_.Package -like "*$f*" })
         if ($m.Count -eq 1) { return $m[0].Package }
         Warn "$($m.Count) app khớp '$f'"
+    }
+}
+
+# Mở app bình thường (không Frida), đợi vài giây, xem app còn sống không; chết thì đọc logcat đoán nguyên nhân.
+# Kind: running | java | translation | native | missinglib | frida | unknown
+function Test-AppLaunch([string]$Pkg, [int]$WaitSec = 8) {
+    Info "Thử mở $Pkg (không Frida) rồi đợi $WaitSec giây xem app có tự tắt không..."
+    Adb shell am force-stop $Pkg | Out-Null
+    Adb logcat -c | Out-Null
+    Adb shell monkey -p $Pkg -c android.intent.category.LAUNCHER 1 | Out-Null
+    Start-Sleep -Seconds $WaitSec
+    $appPid = ((AdbQ shell pidof $Pkg) -join ' ').Trim()
+    if ($appPid) { return [pscustomobject]@{ Running = $true; Kind = 'running'; Lines = @(); Pid = $appPid } }
+    $log = @(Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('logcat', '-d')) -Display 'adb logcat -d' -Quiet)
+    $keep = @($log | Where-Object { $_ -match 'FATAL EXCEPTION|AndroidRuntime: |Fatal signal|ndk_translation|dlopen failed|UnsatisfiedLinkError|EM_AARCH64|Impeller|backtrace:|#0[0-3] pc|Abort message|has died' } | Select-Object -Last 25)
+    $txt = $keep -join "`n"
+    $kind = 'unknown'
+    if ($txt -match 'EM_AARCH64') { $kind = 'frida' }
+    elseif ($txt -match 'dlopen failed|UnsatisfiedLinkError') { $kind = 'missinglib' }
+    elseif ($txt -match 'FATAL EXCEPTION') { $kind = 'java' }
+    elseif ($txt -match 'Fatal signal' -and $txt -match 'ndk_translation') { $kind = 'translation' }
+    elseif ($txt -match 'Fatal signal') { $kind = 'native' }
+    return [pscustomobject]@{ Running = $false; Kind = $kind; Lines = $keep; Pid = '' }
+}
+
+function Show-LaunchDiagnosis($T) {
+    if ($T.Running) { Ok "App đang chạy (pid $($T.Pid))."; return }
+    Bad 'App đã tự tắt (crash) sau khi mở.'
+    foreach ($l in ($T.Lines | Select-Object -Last 12)) { Say "       $l" 'DarkGray' }
+    switch ($T.Kind) {
+        'translation' {
+            Warn 'Crash xảy ra trong lớp dịch ARM (ndk_translation) của máy ảo: lib arm64 của app không chạy được trên máy ảo này.'
+            Hint 'patch-apk / Frida đều KHÔNG cứu được vì app chết trước khi kịp làm gì.'
+            Hint 'Hướng xử lý: xin bản APK có lib x86_64 (universal), dùng điện thoại thật arm64, hoặc thử image máy ảo mới hơn.'
+        }
+        'missinglib' {
+            Warn 'Thiếu thư viện .so cho kiến trúc Android đang chọn (lệch kiến trúc).'
+            Hint 'Chạy Auto/Hook: giai đoạn app sẽ đề nghị cài đè với --abi arm64-v8a.'
+        }
+        'frida' { Warn 'Còn Frida (sai kiến trúc) bám vào app.'; Hint 'Chạy Hook: script tự đổi frida-server hoặc chuyển chế độ không Frida.' }
+        'java' { Warn 'App crash ở tầng Java (FATAL EXCEPTION). Đọc dòng "Caused by" ở trên: có thể app phát hiện root/emulator hoặc thiếu Google Play services.' }
+        'native' { Warn 'App crash trong thư viện native (không phải lớp dịch).'; Hint 'Có thể app phát hiện root / sửa đổi (anti-tamper), hoặc bản patch hỏng: thử Unpatch-apk.' }
+        default { Warn 'Không đọc được lý do trong logcat. Xem toàn bộ: adb logcat -d > crash.txt' }
     }
 }

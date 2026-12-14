@@ -123,7 +123,13 @@ def log(text):
         pass
 
 
+SILENT = [False]
+
+
 def say(msg='', color='gray'):
+    if SILENT[0]:
+        log(msg)
+        return
     if _USE_COLOR and color in _COLORS:
         print('\033[%sm%s\033[0m' % (_COLORS[color], msg), flush=True)
     else:

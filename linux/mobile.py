@@ -30,6 +30,7 @@ from tmm import common as C       # noqa: E402
 from tmm import device as D       # noqa: E402
 from tmm import frida as F        # noqa: E402
 from tmm import patch as P        # noqa: E402
+from tmm import dashboard as DB    # noqa: E402
 from tmm import redirect as R     # noqa: E402
 from tmm import sdk as K          # noqa: E402
 from tmm import stages as S       # noqa: E402
@@ -236,7 +237,7 @@ def main():
         sys.exit(1)
     C.say('TheMythOf_Mobile (Linux) | log: ' + os.path.relpath(C.LOG_FILE, C.ROOT), 'dgray')
     if a.action == 'menu':
-        menu()
+        DB.run(action, reset_run)
     else:
         action(a.action)
 

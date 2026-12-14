@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hướng dẫn TheMythOf_Mobile</title>
+<meta name="claude:search" content="Trang hướng dẫn tương tác cho bộ công cụ bắt HTTPS của app Android qua Burp Suite trên máy ảo. Bấm vào sơ đồ luồng traffic, từng giai đoạn và từng mục menu để xem giải thích, lệnh và lỗi hay gặp; chọn tình huống để biết nên chạy gì. Giống một sổ tay pentest mobile có sơ đồ.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e4edf7);--sky:light-dark(#4fb3e8,#123a5c);--sky2:light-dark(#d8eefa,#102b45);--org:#ff7a1a;--mut:light-dark(#4b5d73,#9fb3c8);--line:light-dark(#c9dbe8,#24405c);--card:light-dark(#f4f9fd,#0f2135)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;font-weight:600;line-height:1.05;margin:0 0 12px}
+h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:20px}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:3px solid var(--org);outline-offset:2px}
+code,pre{font-family:ui-monospace,Consolas,monospace;font-size:14px}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}html{scroll-padding-top:20px}
+p{margin:0 0 10px;max-width:70ch}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#top{background:var(--sky);color:light-dark(#0a1b30,#eaf4fd)}
+#top .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:clamp(20px,3vw,40px);align-items:start}
+#top h1{font-size:clamp(32px,4.6vw,52px)}
+#top .lead{font-size:17px}
+.plat{display:inline-flex;gap:6px;margin:14px 0 6px;background:light-dark(#ffffff66,#0b172699);padding:4px;border-radius:12px}
+.plat button{border:0;background:none;padding:10px 16px;border-radius:9px;min-height:44px}
+.plat button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.runline{font-size:15px;margin-top:8px}
+.flow{background:light-dark(#ffffffd9,#0b1726e6);color:var(--ink);border-radius:18px;padding:16px}
+.chain{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;position:relative}
+.node{border:2px solid var(--line);background:var(--card);border-radius:14px;padding:12px 10px;text-align:left;min-height:96px;position:relative}
+.node b{display:block;font-family:Outfit,Inter,sans-serif;font-size:17px}
+.node span{font-size:13px;color:var(--mut)}
+.node[aria-pressed=true]{border-color:var(--org);box-shadow:0 0 0 3px #ff7a1a33}
+.node:not(:last-child)::after{content:"";position:absolute;right:-12px;top:50%;width:12px;height:3px;background:var(--org)}
+.pipe{height:8px;margin:12px 4px;border-radius:4px;background:var(--sky2);position:relative;overflow:hidden}
+.pipe i{position:absolute;top:0;left:0;width:14%;height:100%;border-radius:4px;background:var(--org);animation:run 3.2s linear infinite}
+@keyframes run{from{transform:translateX(-100%)}to{transform:translateX(720%)}}
+.guards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.guards .node{min-height:0}.guards .node::after{display:none}
+.panel{margin-top:12px;border-left:4px solid var(--org);padding:8px 12px;background:var(--card);border-radius:0 10px 10px 0;font-size:15px}
+.panel p{margin:0 0 6px}
+@media(max-width:860px){#top .wrap{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){.chain{grid-template-columns:repeat(2,minmax(0,1fr))}.node:nth-child(2)::after{display:none}}
+</style>
+<header class="band" id="top"><div class="wrap">
+  <div>
+    <h1>Bắt HTTPS app Android bằng Burp, từng bước</h1>
+    <p class="lead">TheMythOf_Mobile dựng máy ảo, cài CA, chạy Frida và ép traffic của đúng một app sang Burp. Bấm vào từng khối để biết nó là gì; bên dưới là các giai đoạn, menu và cách xử lý khi gặp lỗi.</p>
+    <div class="plat" role="group" aria-label="Nền tảng">
+      <button id="p-windows" aria-pressed="true">Windows</button>
+      <button id="p-linux" aria-pressed="false">Linux</button>
+    </div>
+    <div class="runline">Chạy: <code id="runcmd">Start.cmd</code></div>
+  </div>
+  <div class="flow" aria-label="Sơ đồ luồng traffic">
+    <div class="chain" id="chain"></div>
+    <div class="pipe" aria-hidden="true"><i></i></div>
+    <div class="guards" id="guards"></div>
+    <div class="panel" id="flowpanel" aria-live="polite"></div>
+  </div>
+</div></header>
+
+<style>
+#steps{background:var(--bg)}
+.rail{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.rail button{display:flex;gap:8px;align-items:center;border:2px solid var(--line);background:var(--card);border-radius:999px;padding:8px 14px 8px 8px;min-height:44px}
+.rail button em{font-style:normal;background:var(--ink);color:var(--bg);border-radius:999px;min-width:28px;height:28px;display:grid;place-items:center;font-size:14px}
+.rail button[aria-pressed=true]{border-color:var(--org)}
+.rail button[aria-pressed=true] em{background:var(--org);color:#10223a}
+.detail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.detail div{background:var(--card);border-radius:14px;padding:14px}
+.detail h3{font-size:16px;color:var(--mut);margin-bottom:6px}
+.detail div:last-child{border:2px solid var(--org)}
+@media(max-width:760px){.detail{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band" id="steps"><div class="wrap">
+  <h2>Các giai đoạn script chạy lần lượt</h2>
+  <p>Mỗi giai đoạn: kiểm tra trước, thiếu thì tự sửa, việc phải làm tay thì dừng chờ bạn rồi kiểm tra lại. Màn hình chính của script hiện đúng bảng này với trạng thái thật (gõ <code>s</code> + số để xem giải thích).</p>
+  <div class="rail" id="rail" role="group" aria-label="Giai đoạn"></div>
+  <div class="detail" id="stagedetail"></div>
+</div></section>
+
+<style>
+#help{background:var(--sky2)}
+.sits{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:18px;margin-top:12px}
+.sitlist{display:flex;flex-direction:column;gap:8px}
+.sitlist button{text-align:left;border:2px solid transparent;background:var(--bg);border-radius:12px;padding:12px 14px;min-height:44px}
+.sitlist button[aria-pressed=true]{border-color:var(--org)}
+.answer{background:var(--bg);border-radius:16px;padding:18px}
+.answer .go{display:inline-block;background:var(--org);color:#10223a;font-weight:600;border-radius:10px;padding:8px 12px;margin:4px 0 12px}
+.answer ul{margin:0 0 12px;padding-left:20px}
+.answer pre{background:var(--card);padding:10px;border-radius:8px;margin:0 0 6px}
+@media(max-width:760px){.sits{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band" id="help"><div class="wrap">
+  <h2>Bạn đang ở tình huống nào?</h2>
+  <p>Chọn tình huống, trang chỉ ra mục menu nên chạy và vì sao. Trong script: gõ <code>h</code> ở màn hình chính.</p>
+  <div class="sits">
+    <div class="sitlist" id="sitlist" role="group" aria-label="Tình huống"></div>
+    <div class="answer" id="answer" aria-live="polite"></div>
+  </div>
+</div></section>
+
+<style>
+#flutter .tree{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:14px}
+.q{background:var(--card);border-radius:14px;padding:14px;border-top:6px solid var(--sky)}
+.q b{display:block;font-family:Outfit,Inter,sans-serif;font-size:18px;margin-bottom:6px}
+.q .yes{color:light-dark(#0b6b3a,#6fe0a3);font-weight:600}.q .no{color:var(--org);font-weight:600}
+.q.end{border-top-color:var(--org)}
+@media(max-width:860px){#flutter .tree{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){#flutter .tree{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band" id="flutter"><div class="wrap">
+  <h2>App Flutter: Frida hay patch-apk?</h2>
+  <p>Flutter tự kiểm tra chứng chỉ trong <code>libflutter.so</code>, không tin CA hệ thống. Cách tắt kiểm tra phụ thuộc vào việc lib của app có chạy thẳng trên máy ảo hay không.</p>
+  <div class="tree">
+    <div class="q"><b>1. APK có libflutter.so x86_64?</b><span class="yes">Có:</span> lib chạy thẳng, Frida hook được. Dùng Auto / Hook.<br><span class="no">Không:</span> sang bước 2.</div>
+    <div class="q"><b>2. App mở được qua lớp dịch ARM?</b>Cài với <code>--abi arm64-v8a</code>, mở thử (script tự làm ở đầu patch-apk).<br><span class="yes">Mở được:</span> bước 3. <span class="no">Crash:</span> bước 4.</div>
+    <div class="q"><b>3. Patch-apk</b>Frida không thấy lib chạy qua lớp dịch, nên sửa sẵn hàm <code>ssl_verify_peer_cert</code> trong APK, ký lại, cài lại. Mất dữ liệu app; ghi chú trong báo cáo.</div>
+    <div class="q end"><b>4. Máy ảo không dùng được</b>Crash trong <code>ndk_translation</code>: patch không cứu được. Xin bản APK universal (có lib x86_64), dùng điện thoại thật arm64, hoặc bản cũ + sửa request kiểm tra version.</div>
+  </div>
+</div></section>
+
+<style>
+#menu .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin-top:14px}
+#menu details{background:var(--card);border-radius:14px;padding:12px 14px}
+#menu summary{cursor:pointer;min-height:44px;display:flex;gap:10px;align-items:center}
+#menu summary em{font-style:normal;font-weight:600;background:var(--sky);color:#0a1b30;border-radius:8px;min-width:34px;text-align:center;padding:2px 6px}
+#menu summary small{display:block;color:var(--mut);font-size:14px}
+#menu h3{font-size:15px;margin:10px 0 4px;color:var(--mut)}
+#menu ul{margin:0;padding-left:18px;font-size:15px}
+</style>
+<section class="band" id="menu"><div class="wrap">
+  <h2>Menu: mỗi mục làm gì</h2>
+  <p>Số mục theo nền tảng đang chọn ở trên. Trong script: gõ <code>?</code> + số (vd <code>?10</code>) để xem cùng nội dung này.</p>
+  <div class="grid" id="menugrid"></div>
+</div></section>
+
+<style>
+footer{background:var(--ink);color:var(--bg);font-size:15px}
+footer p{max-width:none}
+</style>
+<footer class="band"><div class="wrap">
+  <p>Nội dung lấy từ <code>docs/help.json</code> trong repo (dùng chung với menu của script). Chỉ dùng trên app bạn được phép kiểm thử.</p>
+</div></footer>
+
+<!--HELP--><script id="helpdata" type="application/json">{"_note":"Nội dung giải thích dùng chung cho menu Windows (lib/Dashboard.ps1), Linux (linux/tmm/dashboard.py) và trang docs/guide.html. Sửa ở đây rồi chạy: python helpers/build_guide.py","flow":{"title":"Toolkit làm gì - nhìn một lần là hiểu","lines":["  App trên máy ảo ──HTTPS──► iptables (DNAT theo UID app) ──► Burp 10.0.2.2:8080 ──► Server thật","","  Để Burp đọc được nội dung HTTPS, app phải TIN chứng chỉ của Burp:","    - App Java/Kotlin, WebView, Firebase: dùng CA hệ thống  -> cài CA Burp vào system store","    - App Flutter: tự kiểm tra chứng chỉ trong libflutter.so -> Frida tắt kiểm tra lúc chạy","                                                              (hoặc patch-apk sửa sẵn trong APK)","","  Vì sao không dùng proxy Wi-Fi? Flutter và nhiều app bỏ qua proxy hệ thống,","  nên script ép traffic của RIÊNG app đó sang Burp bằng iptables (cần root)."],"summary":["Chuẩn bị máy: adb, Python, Frida, máy ảo, root","Chuẩn bị Burp: listener + CA, cài CA vào máy ảo","Chọn app: nhận diện Flutter/Java, kiến trúc lib","Tắt kiểm tra chứng chỉ: Frida (hoặc patch-apk)","Ép traffic của app sang Burp: iptables","Mở app, xem HTTP history trong Burp"]},"actions":{"auto":{"name":"Auto","short":"chạy từ đầu đến cuối, dừng ở bước cần bạn làm","what":["Chạy lần lượt mọi giai đoạn: kiểm tra, thiếu thì tự sửa, việc phải làm tay thì dừng chờ bạn rồi kiểm tra lại.","Kết thúc bằng mở app và hỏi Burp đã thấy request chưa."],"when":["Lần đầu dùng toolkit.","Đổi máy ảo mới.","Không biết bắt đầu từ đâu."],"you":["Mở Burp trước.","Trả lời các câu hỏi y/n, chọn app khi được hỏi."]},"setup":{"name":"Setup","short":"chỉ dựng môi trường: Java, SDK, KVM, máy ảo, root (Linux)","what":["Cài Java, Android SDK, kiểm tra KVM, tạo + bật máy ảo, root máy ảo. Chưa đụng tới Burp/app."],"when":["Máy Linux mới cài, chưa có gì."],"you":["Đồng ý điều khoản SDK khi sdkmanager hỏi.","Nhập mật khẩu sudo khi cần (KVM)."]},"resume":{"name":"Resume","short":"sau khi tắt/mở máy ảo: dựng lại cấu hình bị mất","what":["Kiểm tra lại mọi giai đoạn và làm lại những gì mất sau reboot: CA tạm, frida-server, iptables."],"when":["Mỗi lần bật lại máy ảo.","Dashboard báo 'máy ảo đã khởi động lại'.","Hôm qua chạy được, hôm nay Burp không thấy gì."],"you":["Mở Burp trước."]},"check":{"name":"Check","short":"chỉ kiểm tra, không sửa gì","what":["Chạy phần kiểm tra của mọi giai đoạn, in OK/FAIL và lý do, không thay đổi máy ảo."],"when":["Muốn biết đang hỏng ở đâu trước khi sửa."],"you":[]},"learn":{"name":"Learn","short":"hướng dẫn từng bước, bạn tự gõ lệnh","what":["Mỗi giai đoạn: giải thích, in lệnh để bạn tự gõ ở cửa sổ khác, rồi script kiểm tra kết quả.","Gõ 'a' để script làm giúp bước đó."],"when":["Muốn học cách làm tay để làm trên máy khác / viết báo cáo."],"you":["Mở thêm một cửa sổ terminal để gõ lệnh."]},"avd":{"name":"AVD","short":"chọn / tạo máy ảo khác (Linux)","what":["Liệt kê máy ảo, tạo máy mới (chọn API, loại image, mẫu máy), bật máy đã chọn."],"when":["Muốn đổi sang máy ảo khác."],"you":[]},"app":{"name":"App","short":"chọn / cài app khác","what":["Liệt kê app đã cài và file APK trong thư mục apps\\, cài nếu cần.","Nhận diện framework (Flutter / Java / React Native...), kiến trúc lib, cách hook, lưu vào profiles\\."],"when":["Muốn test app khác.","Vừa cài lại app (UID đổi)."],"you":["Bỏ file .apk vào thư mục apps\\ nếu muốn script cài."]},"hook":{"name":"Hook","short":"mở app với Frida (hoặc không Frida) và kiểm tra Burp","what":["Đảm bảo frida-server + iptables sẵn sàng, mở app kèm script tắt kiểm tra chứng chỉ, đếm gói đi qua DNAT.","Hỏng thì thử lần lượt: đổi frida-server đúng kiến trúc -> attach thay spawn -> không Frida.","App Flutter mà Frida không hook được: đề nghị patch-apk."],"when":["Đã cấu hình xong, chỉ cần mở app để bắt traffic."],"you":["Thao tác trong app (đăng nhập...) rồi xem Burp > Proxy > HTTP history."]},"flutter-scan":{"name":"Flutter-scan","short":"tìm pattern mới khi Frida báo 'could not be located'","what":["Kéo libflutter.so của app về, tự tìm hàm ssl_verify_peer_cert, lưu pattern mới vào hooks/flutter/extra-patterns.json."],"when":["Log Frida báo ssl_verify_peer_cert could not be located (bản Flutter mới)."],"you":[]},"clean":{"name":"Clean","short":"gỡ iptables, tắt frida-server, gỡ proxy hệ thống","what":["Xoá các chain TMM_* trong iptables, tắt frida-server, hỏi gỡ proxy Wi-Fi cũ. App sẽ đi mạng bình thường."],"when":["Xong việc, muốn máy ảo dùng mạng bình thường.","Cấu hình rối, muốn làm lại từ đầu."],"you":[]},"prefetch":{"name":"Prefetch","short":"tải trước toàn bộ công cụ","what":["Tải sẵn frida-server (x86_64, arm64), rootAVD, script hook vào thư mục tools\\."],"when":["Trước khi tới nơi mạng yếu / mạng bị chặn GitHub."],"you":[]},"patch-apk":{"name":"Patch-apk","short":"sửa sẵn libflutter.so trong APK để không cần Frida","what":["Kiểm tra app MỞ ĐƯỢC không (crash thì dừng, vì patch không cứu được).","Lưu APK gốc, sửa hàm ssl_verify_peer_cert thành 'luôn OK', (tuỳ chọn) tắt Impeller, đóng gói, ký lại.","Gỡ app gốc (mất dữ liệu app), cài bản patch, đặt lại iptables cho UID mới."],"when":["App Flutter chạy được nhưng Frida không hook được (lib arm64 chạy qua lớp dịch, hoặc app chống Frida).","Muốn dùng trên điện thoại thật mà không cài Frida."],"you":["Đồng ý gỡ app gốc (mất đăng nhập).","Ghi trong báo cáo: kiểm thử trên bản đã đóng gói lại."]},"unpatch-apk":{"name":"Unpatch-apk","short":"cài lại bản gốc đã lưu lúc patch","what":["Gỡ bản patch, cài lại APK gốc trong work\\apps\\<app>\\original-*, app quay về chế độ Frida."],"when":["Bản patch không chạy (app chống sửa đổi).","Xong việc, muốn trả app về như cũ."],"you":["Đồng ý gỡ bản patch (mất dữ liệu app)."]},"update-hooks":{"name":"Update-hooks","short":"tải lại script hook mới nhất","what":["Tải lại script Frida của NVISO (Flutter) và HTTP Toolkit (Android) vào tools\\hooks\\."],"when":["Script hook cũ không còn tác dụng với app mới."],"you":[]}},"stages":{"host":{"name":"Công cụ trên máy tính","what":"adb, Python (venv riêng trong tools\\), frida + frida-tools.","why":"adb để điều khiển máy ảo; frida trên máy tính nói chuyện với frida-server trên máy ảo.","fix":"Tự tải platform-tools, tạo venv, pip install frida."},"java":{"name":"Java","what":"JDK 17+ (thường lấy luôn từ Android Studio).","why":"sdkmanager, avdmanager, apksigner đều cần Java.","fix":"Dùng jbr của Android Studio hoặc hướng dẫn cài openjdk."},"sdk":{"name":"Android SDK","what":"cmdline-tools, platform-tools, emulator, system image.","why":"Để tạo và chạy máy ảo.","fix":"Tải cmdline-tools, chạy sdkmanager (bạn đồng ý điều khoản)."},"kvm":{"name":"KVM","what":"Tăng tốc phần cứng cho máy ảo trên Linux.","why":"Không có KVM máy ảo chạy cực chậm hoặc không chạy.","fix":"Kiểm tra /dev/kvm, thêm user vào nhóm kvm (cần sudo)."},"avd":{"name":"Máy ảo (AVD)","what":"Máy ảo Android tạo bằng image Google APIs x86_64.","why":"Image Google APIs cho adb root và có lớp dịch ARM.","fix":"Hỏi API / loại image / mẫu máy rồi tạo."},"device":{"name":"Máy ảo đang chạy","what":"adb thấy đúng 1 máy ảo đã boot xong.","why":"Mọi bước sau đều làm trên máy này. Nhiều máy cùng bật thì script hỏi chọn.","fix":"Liệt kê AVD và bật giúp, đợi boot xong."},"root":{"name":"Quyền root","what":"adb root (image Google APIs) hoặc Magisk su.","why":"Cần root để cài CA vào system, chạy frida-server, đặt iptables.","fix":"Thử adb root, không được thì root bằng rootAVD + Magisk (bạn bấm Grant trong Magisk)."},"burp":{"name":"Burp","what":"Listener 127.0.0.1:8080 có bật invisible proxying, lấy được CA.","why":"Traffic bị DNAT tới Burp không có lệnh CONNECT nên Burp phải ở chế độ invisible.","fix":"Hướng dẫn bật listener + tick Support invisible proxying rồi kiểm tra lại."},"cert":{"name":"CA Burp trong máy ảo","what":"File <hash>.0 của CA Burp nằm trong system store của Android.","why":"App Java/WebView/Firebase chỉ tin CA hệ thống, không tin CA người dùng.","fix":"Inject CA tạm (tmpfs; Android 14 vào cả namespace của zygote). Mất sau reboot -> Resume làm lại."},"app":{"name":"App cần test","what":"Package, UID, framework, ABI của lib, cách hook.","why":"Hook Flutter khác hook Java; iptables lọc theo UID; lib arm64 trên máy x86_64 phải chạy qua lớp dịch.","fix":"Cho chọn app, phát hiện lệch kiến trúc (LibMismatch) và cài đè --abi."},"frida":{"name":"frida-server","what":"frida-server cùng version với frida trên máy tính, đúng kiến trúc app, đang chạy bằng root.","why":"Frida dùng nó để chèn script tắt kiểm tra chứng chỉ vào app.","fix":"Tải đúng version + kiến trúc, đẩy lên /data/local/tmp, chạy nền. Mất sau reboot."},"redirect":{"name":"iptables (DNAT)","what":"Rule ép TCP của UID app sang 10.0.2.2:8080, chặn QUIC (UDP) và IPv6.","why":"App bỏ qua proxy hệ thống; chặn QUIC/IPv6 để app phải đi TCP IPv4 qua Burp.","fix":"Tạo chain TMM_OUT / TMM_FLT. Mất sau reboot, UID đổi khi cài lại app."},"hook":{"name":"Mở app + xác nhận","what":"Mở app (có hoặc không Frida), đếm gói qua DNAT, hỏi Burp thấy chưa.","why":"Bước cuối để chắc chắn đọc được HTTPS.","fix":"Thang thử: frida-server đúng kiến trúc -> attach -> không Frida -> patch-apk."}},"problems":[{"id":"no-traffic","title":"Burp không thấy request nào của app","causes":["Máy ảo vừa khởi động lại: iptables, frida-server, CA tạm đã mất.","App cài lại nên UID đổi, rule iptables còn trỏ UID cũ.","Burp chưa lắng nghe 127.0.0.1:8080 hoặc chưa bật invisible proxying.","Đang chọn nhầm máy ảo (nhiều máy cùng bật)."],"checks":["adb shell su -c \"iptables -t nat -L TMM_OUT -v -n\"   (cột pkts phải tăng khi dùng app)","adb shell pm list packages -U <package>   (so UID với rule)"],"fixes":["Chạy Resume: script tự dựng lại những gì bị mất.","Kiểm tra Burp: Proxy > Proxy settings > listener 8080, tick Support invisible proxying."],"action":"resume"},{"id":"tls-error","title":"Burp thấy kết nối nhưng báo lỗi TLS (certificate_unknown / bad_certificate)","causes":["App không tin CA Burp: Frida chưa hook được (Flutter) hoặc app có pin chứng chỉ.","CA Burp chưa vào system store (request Java/WebView lỗi)."],"checks":["Burp > Dashboard > Event log: xem host nào lỗi.","Log Frida trong logs\\ (dòng ssl_verify_peer_cert)."],"fixes":["Lỗi ở mọi host của app Flutter: chạy Hook (script thử các cách), hoặc Flutter-scan nếu log báo could not be located.","Lỗi chỉ ở host Google/Firebase: chạy Resume để cài lại CA.","Flutter chạy qua lớp dịch (Frida không hook được): Patch-apk."],"action":"hook"},{"id":"app-crash","title":"App crash / tự tắt ngay khi mở","causes":["Lệch kiến trúc: APK có lib/x86_64 nhưng thiếu libflutter.so x86_64 (LibMismatch).","App chỉ có lib arm64 và bị lỗi khi chạy qua lớp dịch ARM của máy ảo (log: ndk_translation + Fatal signal 11).","Frida spawn vào app arm64 bằng frida-server x86_64 (EM_AARCH64).","App phát hiện root / Frida / bản patch rồi tự thoát."],"checks":["adb shell dumpsys package <package>   (dòng primaryCpuAbi)","adb logcat -d   (tìm FATAL EXCEPTION, Fatal signal, ndk_translation)"],"fixes":["Lệch kiến trúc: script cài đè với --abi arm64-v8a (giai đoạn app).","Crash trong lớp dịch: máy ảo này không chạy được bản build đó. Xin bản APK có lib x86_64, hoặc dùng điện thoại thật arm64. Patch-apk KHÔNG cứu được.","Crash do Frida: script tự chuyển sang attach / không Frida.","Crash do bản patch: Unpatch-apk."],"action":"diagnose"},{"id":"frida-fail","title":"Frida báo lỗi / không hook được","causes":["frida-server khác version với frida trên máy tính.","frida-server sai kiến trúc so với app.","Lib của app chạy qua lớp dịch ARM: Frida không nhìn thấy.","Pattern NVISO chưa có cho bản Flutter này (could not be located)."],"checks":["adb shell /data/local/tmp/frida-server --version","Log frida trong logs\\"],"fixes":["Resume: script tải đúng version + kiến trúc frida-server.","could not be located: Flutter-scan.","App chạy qua lớp dịch: Patch-apk (nếu app vẫn mở được)."],"action":"resume"},{"id":"force-update","title":"App bắt cập nhật phiên bản (dùng bản cũ để test)","causes":["App gửi version của nó lên server (vd ?VersionName=1.2.4&VersionCode=42), server trả isForce=true."],"checks":["Burp > HTTP history: tìm request chứa version/latest, VersionName, forceUpdate."],"fixes":["Burp > Proxy settings > HTTP match and replace rules: Type 'Request first line', Match VersionName=1.2.4&VersionCode=42, Replace bằng version mới (bỏ tick Regex).","Hoặc sửa response: \"isForce\":true -> \"isForce\":false.","Ghi vào báo cáo: kiểm tra version chỉ dựa vào giá trị client gửi lên."],"action":""},{"id":"reboot","title":"Tắt / mở lại máy ảo xong không bắt được nữa","causes":["CA tạm, frida-server và iptables đều nằm trong RAM, mất khi reboot."],"checks":[],"fixes":["Chạy Resume mỗi lần bật lại máy ảo."],"action":"resume"},{"id":"frida-version","title":"Script báo 'frida-server X khác client Y'","causes":["frida trên máy tính đã được nâng cấp, máy ảo còn frida-server bản cũ."],"checks":["adb shell /data/local/tmp/frida-server --version"],"fixes":["Chạy Resume: script xoá bản cũ, tải đúng version rồi đẩy lên."],"action":"resume"},{"id":"multi-device","title":"Có nhiều máy ảo / script làm nhầm máy","causes":["Nhiều máy ảo hoặc điện thoại cùng kết nối adb."],"checks":["adb devices"],"fixes":["Tắt máy không dùng, hoặc chạy với -Serial emulator-5556 (Windows) / --serial emulator-5556 (Linux).","Gõ adb tay thì thêm -s emulator-5556."],"action":""}],"platforms":{"windows":{"name":"Windows","run":"Start.cmd (hoặc .\\mobile.ps1 <lệnh>)","stages":["host","device","root","burp","cert","app","frida","redirect","hook"],"menu":[["1","auto"],["2","resume"],["3","check"],["4","learn"],["5","app"],["6","hook"],["7","flutter-scan"],["8","clean"],["9","prefetch"],["10","patch-apk"],["11","unpatch-apk"]]},"linux":{"name":"Linux","run":"./start.sh (hoặc ./start.sh <lệnh>)","stages":["host","java","sdk","kvm","avd","device","root","burp","cert","app","frida","redirect","hook"],"menu":[["1","auto"],["2","setup"],["3","resume"],["4","check"],["5","learn"],["6","avd"],["7","app"],["8","hook"],["9","flutter-scan"],["10","clean"],["11","prefetch"],["12","patch-apk"],["13","unpatch-apk"]]}}}</script><!--/HELP-->
+<script>
+{
+const H = JSON.parse(document.getElementById('helpdata').textContent || '{}');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $ = id => document.getElementById(id);
+let plat = 'windows';
+try { plat = localStorage.getItem('tmm-plat') || 'windows'; } catch (e) {}
+const fix = s => plat === 'linux' ? String(s).replace('.\\mobile.ps1', './start.sh').replace(/tools\\venv/g, 'tools/venv-linux').replace(/\\/g, '/') : String(s);
+const act = n => (H.actions || {})[n] || {name: n, short: '', what: [], when: [], you: []};
+const stg = n => (H.stages || {})[n] || {name: n, what: '', why: '', fix: ''};
+const P = () => (H.platforms || {})[plat] || {stages: [], menu: [], run: ''};
+const num = n => { const m = P().menu.find(x => x[1] === n); return m ? m[0] : ''; };
+
+const FLOW = [
+  {id: 'app', b: 'App trên máy ảo', s: 'gửi HTTPS như bình thường', t: ['App không biết có Burp. Flutter và nhiều app bỏ qua proxy Wi-Fi, nên không thể chỉ đặt proxy.', 'Script nhận diện app (giai đoạn App): package, UID, Flutter hay Java, kiến trúc lib.']},
+  {id: 'redirect', b: 'iptables DNAT', s: 'theo UID của app', t: ['Rule iptables bắt mọi kết nối TCP của riêng UID app và đổi đích sang 10.0.2.2:8080 (= máy tính của bạn nhìn từ máy ảo).', 'Chặn thêm UDP (QUIC) và IPv6 để app phải đi TCP IPv4. Cần root; mất sau reboot, UID đổi khi cài lại app.']},
+  {id: 'burp', b: 'Burp :8080', s: 'invisible proxying', t: ['Traffic tới Burp không có lệnh CONNECT, nên listener phải bật Support invisible proxying.', 'Burp giải mã bằng chứng chỉ tự ký: app phải tin chứng chỉ này (hai khối bên dưới).']},
+  {id: 'server', b: 'Server thật', s: 'Burp gửi tiếp', t: ['Burp chuyển request tới server thật và trả response về app. Bạn xem ở Proxy > HTTP history, sửa bằng Match and replace, gửi lại bằng Repeater.']}
+];
+const GUARD = [
+  {id: 'cert', b: 'Java, WebView, Firebase', s: 'tin CA hệ thống -> cài CA Burp vào system store', t: ['Android 7+ chỉ tin CA hệ thống cho app. Script inject CA Burp vào /system/etc/security/cacerts (Android 14: cả trong namespace zygote).', 'CA tạm, mất sau reboot: chạy Resume.']},
+  {id: 'frida', b: 'Flutter (libflutter.so)', s: 'tự kiểm tra -> Frida tắt, hoặc patch-apk', t: ['Dart dùng BoringSSL bên trong libflutter.so, không tin CA hệ thống. Frida chèn script NVISO, ép hàm ssl_verify_peer_cert trả về OK.', 'Lib arm64 chạy qua lớp dịch ARM trên máy ảo x86_64: Frida không thấy. Khi đó patch-apk (nếu app vẫn mở được).']}
+];
+let flowSel = 'redirect';
+function drawFlow() {
+  const card = x => `<button class="node" data-f="${x.id}" aria-pressed="${x.id === flowSel}"><b>${esc(x.b)}</b><span>${esc(x.s)}</span></button>`;
+  $('chain').innerHTML = FLOW.map(card).join('');
+  $('guards').innerHTML = GUARD.map(card).join('');
+  const x = FLOW.concat(GUARD).find(v => v.id === flowSel);
+  const st = stg(x.id);
+  $('flowpanel').innerHTML = `<p><b>${esc(x.b)}</b></p>` + x.t.map(t => `<p>${esc(t)}</p>`).join('') +
+    (st.name && x.id !== 'server' && x.id !== 'app' ? `<p>Giai đoạn: <b>${esc(st.name)}</b>. Xem ở mục giai đoạn bên dưới.</p>` : '');
+}
+
+let stageSel = 'device';
+function drawStages() {
+  const ids = P().stages;
+  if (!ids.includes(stageSel)) stageSel = ids[0];
+  $('rail').innerHTML = ids.map((id, i) => `<button data-s="${id}" aria-pressed="${id === stageSel}"><em>${i + 1}</em>${esc(stg(id).name)}</button>`).join('');
+  const s = stg(stageSel);
+  $('stagedetail').innerHTML = `<div><h3>Là gì</h3><p>${esc(fix(s.what))}</p></div><div><h3>Vì sao cần</h3><p>${esc(fix(s.why))}</p></div><div><h3>Script tự làm khi thiếu</h3><p>${esc(fix(s.fix))}</p></div>`;
+}
+
+const SITS = [
+  {t: 'Lần đầu dùng / máy ảo mới', a: 'auto', w: ['Chạy toàn bộ từ đầu; dừng ở bước cần bạn làm (bấm Grant trong Magisk, bật invisible proxying trong Burp).', 'Mở Burp trước khi chạy.']},
+  {t: 'Máy Linux chưa có gì (chưa SDK, chưa máy ảo)', a: 'setup', w: ['Cài Java, Android SDK, kiểm tra KVM, tạo máy ảo, root. Sau đó chạy Auto.'], only: 'linux'},
+  {t: 'Vừa bật lại máy ảo', a: 'resume', w: ['CA tạm, frida-server và iptables đều mất khi reboot. Resume dựng lại, không đụng tới app.']},
+  {t: 'Đã cấu hình xong, chỉ muốn bắt traffic', a: 'hook', w: ['Mở app (kèm Frida nếu cần), đếm gói qua DNAT và hỏi Burp đã thấy request chưa.']},
+  {t: 'Muốn test app khác', a: 'app', w: ['Bỏ file .apk vào thư mục apps/ rồi chọn, hoặc chọn app đã cài. Sau đó chạy Hook.']},
+  {t: 'Muốn học cách làm tay', a: 'learn', w: ['Mỗi giai đoạn in lệnh để bạn tự gõ ở cửa sổ khác, rồi script kiểm tra. Gõ a để script làm giúp.']}
+].concat((H.problems || []).map(p => ({t: p.title, a: p.action, p})));
+let sitSel = 0;
+function drawSits() {
+  const list = SITS.filter(s => !s.only || s.only === plat);
+  if (sitSel >= list.length) sitSel = 0;
+  $('sitlist').innerHTML = list.map((s, i) => `<button data-i="${i}" aria-pressed="${i === sitSel}">${esc(s.t)}</button>`).join('');
+  const s = list[sitSel];
+  let h = `<h3>${esc(s.t)}</h3>`;
+  if (s.a && s.a !== 'diagnose') h += `<div class="go">Chạy ${num(s.a) ? num(s.a) + '. ' : ''}${esc(act(s.a).name)}</div>`;
+  if (s.a === 'diagnose') h += `<div class="go">Trong script: h > "App crash" > để script mở thử app và đọc logcat</div>`;
+  if (s.p) {
+    h += '<p><b>Nguyên nhân thường gặp</b></p><ul>' + s.p.causes.map(c => `<li>${esc(fix(c))}</li>`).join('') + '</ul>';
+    if (s.p.checks.length) h += '<p><b>Kiểm tra</b></p>' + s.p.checks.map(c => `<pre><code>${esc(fix(c))}</code></pre>`).join('');
+    h += '<p><b>Cách xử lý</b></p><ul>' + s.p.fixes.map(c => `<li>${esc(fix(c))}</li>`).join('') + '</ul>';
+  } else {
+    h += '<ul>' + s.w.map(c => `<li>${esc(c)}</li>`).join('') + '</ul>';
+  }
+  $('answer').innerHTML = h;
+}
+
+function drawMenu() {
+  $('menugrid').innerHTML = P().menu.map(([k, n]) => {
+    const a = act(n);
+    const li = xs => (xs || []).map(x => `<li>${esc(fix(x))}</li>`).join('');
+    return `<details><summary><em>${esc(k)}</em><span><b>${esc(a.name)}</b><small>${esc(fix(a.short))}</small></span></summary>` +
+      `<h3>Làm gì</h3><ul>${li(a.what)}</ul>` + (a.when && a.when.length ? `<h3>Khi nào dùng</h3><ul>${li(a.when)}</ul>` : '') +
+      (a.you && a.you.length ? `<h3>Bạn cần làm</h3><ul>${li(a.you)}</ul>` : '') + `</details>`;
+  }).join('');
+}
+
+function drawAll() {
+  $('p-windows').setAttribute('aria-pressed', plat === 'windows');
+  $('p-linux').setAttribute('aria-pressed', plat === 'linux');
+  $('runcmd').textContent = P().run || '';
+  drawFlow(); drawStages(); drawSits(); drawMenu();
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('button');
+  if (!t) return;
+  if (t.id === 'p-windows' || t.id === 'p-linux') {
+    plat = t.id.slice(2);
+    try { localStorage.setItem('tmm-plat', plat); } catch (x) {}
+    drawAll();
+  } else if (t.dataset.f) { flowSel = t.dataset.f; drawFlow(); }
+  else if (t.dataset.s) { stageSel = t.dataset.s; drawStages(); }
+  else if (t.dataset.i) { sitSel = +t.dataset.i; drawSits(); }
+});
+drawAll();
+}
+</script>
+</body>
+</html>

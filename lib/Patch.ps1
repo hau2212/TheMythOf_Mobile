@@ -224,6 +224,20 @@ function Invoke-PatchApk($Prof) {
         return $null
     }
     Show-PatchExplain
+    $buildOnly = $false
+    if (-not $repatch) {
+        # patch-apk chỉ có ích khi app MỞ ĐƯỢC (chỉ có Frida là không hook được). Crash thì patch không cứu được.
+        $t = Test-AppLaunch $pkg
+        Show-LaunchDiagnosis $t
+        Adb shell am force-stop $pkg | Out-Null
+        if (-not $t.Running) {
+            if ($t.Kind -eq 'translation') {
+                Bad 'Dừng patch-apk: app chết trong lớp dịch ARM, bản patch cũng sẽ chết y như vậy.'
+                if (-not (Ask-YesNo 'Vẫn muốn tạo file APK đã patch (vd để cài lên điện thoại thật arm64)?' $false)) { return $null }
+                $buildOnly = $true
+            } elseif (-not (Ask-YesNo 'App đang crash. Vẫn tiếp tục patch?' $false)) { return $null }
+        }
+    }
     $note = ''
     if ($script:Dev -and $abi -ne $script:Dev.Abi) { $note = ' (app chạy qua lớp dịch ARM)' }
     Info "Sẽ patch lib/$abi/libflutter.so$note"
@@ -244,10 +258,9 @@ function Invoke-PatchApk($Prof) {
     $args2 = @('-I', $helper, '--abi', $abi, '--out', $outDir, '--java', $tools.Java, '--keytool', $tools.Keytool,
         '--apksigner', $tools.Apksigner, '--keystore', (Get-PatchKeystore), '--extra', (Get-ExtraPatternsFile))
     if (Test-Path $nv) { $args2 += @('--js', $nv) }
-    $translated = [bool]($script:Dev -and $abi -ne $script:Dev.Abi)
-    Hint 'Impeller (bộ vẽ mới của Flutter) có thể làm app crash ngay khi mở khi chạy qua lớp dịch ARM'
-    Hint '(log: Fatal signal 11 SIGSEGV sau dòng "Using the Impeller rendering backend"). Tắt đi thì Flutter dùng Skia.'
-    $noImp = Ask-YesNo 'Tắt Impeller trong AndroidManifest.xml?' $translated
+    Hint 'Tuỳ chọn: tắt Impeller (bộ vẽ mới của Flutter) để Flutter vẽ bằng Skia. Thường KHÔNG cần;'
+    Hint 'chỉ thử khi bản patch crash ngay sau dòng logcat "Using the Impeller rendering backend".'
+    $noImp = Ask-YesNo 'Tắt Impeller trong AndroidManifest.xml?' $false
     $impArg = ''
     if ($noImp) { $args2 += '--disable-impeller'; $impArg = ' --disable-impeller' }
     $args2 += (Get-ApkList $orig)
@@ -272,6 +285,12 @@ function Invoke-PatchApk($Prof) {
         return $null
     }
     Ok "Đã patch $($result.lib_apk) tại $($result.addr) ($($result.how)) và ký lại $(@($result.apks).Count) APK"
+    if ($buildOnly) {
+        Info "Chỉ tạo file, KHÔNG cài lên máy ảo này. APK đã patch: $(Get-RelPath $outDir)"
+        Hint "Cài lên điện thoại thật arm64: adb -s <serial> install-multiple -g (các file .apk trong thư mục trên)"
+        Hint 'Trên điện thoại vẫn cần ép traffic sang Burp (root + iptables, hoặc app VPN chuyển traffic).'
+        return $null
+    }
     if ($repatch) {
         Info 'Bản đang cài cũng ký bằng khoá patch: cài đè (-r), giữ dữ liệu app.'
         if (Install-ApkSet @($result.apks) $abi -Replace) {

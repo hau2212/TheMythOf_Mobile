@@ -160,6 +160,20 @@ def patch_app(prof):
               % ', '.join(prof.get('EngineAbis') or ['?']))
         return None
     explain()
+    build_only = False
+    if not repatch:
+        # patch-apk chỉ có ích khi app MỞ ĐƯỢC (chỉ có Frida là không hook được). Crash thì patch không cứu được.
+        t = A.test_launch(pkg)
+        A.show_launch_diagnosis(t)
+        D.adb('shell', 'am', 'force-stop', pkg)
+        if not t['running']:
+            if t['kind'] == 'translation':
+                C.bad('Dừng patch-apk: app chết trong lớp dịch ARM, bản patch cũng sẽ chết y như vậy.')
+                if not C.ask_yes_no('Vẫn muốn tạo file APK đã patch (vd để cài lên điện thoại thật arm64)?', False):
+                    return None
+                build_only = True
+            elif not C.ask_yes_no('App đang crash. Vẫn tiếp tục patch?', False):
+                return None
     C.info('Sẽ patch lib/%s/libflutter.so%s' % (abi, ' (app chạy qua lớp dịch ARM)' if abi != (D.S['dev'] or {}).get('abi') else ''))
     tools = ensure_tools()
     if not tools:
@@ -182,10 +196,9 @@ def patch_app(prof):
             '--extra', F.extra_patterns_file()]
     if os.path.exists(nv):
         args += ['--js', nv]
-    translated = abi != (D.S['dev'] or {}).get('abi')
-    C.hint('Impeller (bộ vẽ mới của Flutter) có thể làm app crash ngay khi mở khi chạy qua lớp dịch ARM')
-    C.hint('(log: Fatal signal 11 SIGSEGV sau dòng "Using the Impeller rendering backend"). Tắt đi thì Flutter dùng Skia.')
-    no_imp = C.ask_yes_no('Tắt Impeller trong AndroidManifest.xml?', translated)
+    C.hint('Tuỳ chọn: tắt Impeller (bộ vẽ mới của Flutter) để Flutter vẽ bằng Skia. Thường KHÔNG cần;')
+    C.hint('chỉ thử khi bản patch crash ngay sau dòng logcat "Using the Impeller rendering backend".')
+    no_imp = C.ask_yes_no('Tắt Impeller trong AndroidManifest.xml?', False)
     if no_imp:
         args.append('--disable-impeller')
     args += list_apks(orig)
@@ -212,6 +225,11 @@ def patch_app(prof):
             C.hint('Không tìm được ssl_verify_peer_cert: gửi libflutter.so (work/apps/%s/) để thêm pattern.' % pkg)
         return None
     C.ok('Đã patch %s tại %s (%s) và ký lại %d APK' % (result['lib_apk'], result['addr'], result['how'], len(result['apks'])))
+    if build_only:
+        C.info('Chỉ tạo file, KHÔNG cài lên máy ảo này. APK đã patch: %s' % os.path.relpath(out_dir, C.ROOT))
+        C.hint('Cài lên điện thoại thật arm64: adb -s <serial> install-multiple -g %s/*.apk' % os.path.relpath(out_dir, C.ROOT))
+        C.hint('Trên điện thoại vẫn cần ép traffic sang Burp (root + iptables, hoặc app VPN chuyển traffic).')
+        return None
     if repatch:
         C.info('Bản đang cài cũng ký bằng khoá patch: cài đè (-r), giữ dữ liệu app.')
         if install_set(result['apks'], abi, replace=True):

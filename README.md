@@ -15,11 +15,33 @@ Có hai bản, dùng chung `config.json`, `hooks/`, `helpers/`, `apps/`:
 | Giả định | đã có Android Studio + AVD | **máy mới tinh**: script tự dựng Java, Android SDK, KVM, system image, AVD |
 | Tài liệu | phần dưới đây | [docs/LINUX.md](docs/LINUX.md) |
 
+## Màn hình chính (tương tác)
+
+Mở `Start.cmd` (hoặc `./start.sh`) là vào màn hình chính:
+
+- **Bảng trạng thái**: kiểm tra nhanh từng giai đoạn (công cụ, máy ảo, root, Burp, CA, app, frida-server, iptables),
+  chỉ kiểm tra chứ không sửa. Mỗi dòng ghi OK / XX / chờ và lý do.
+- **ĐỀ XUẤT**: script đọc bảng trạng thái và nói bước tiếp theo nên làm, kèm lý do. Bấm **Enter** là chạy luôn.
+- **Menu theo nhóm**: Chạy / App / Kiểm tra-học / Dọn-chuẩn bị, mỗi mục có một dòng mô tả.
+- Phím giải thích:
+
+| Gõ | Xem |
+|---|---|
+| `?10` | mục 10 làm gì, khi nào dùng, bạn cần làm gì |
+| `s3` | giai đoạn 3 là gì, vì sao cần, script tự làm gì, lệnh vừa dùng để kiểm tra |
+| `e` | sơ đồ luồng traffic và thứ tự các giai đoạn |
+| `h` | gặp lỗi: chọn triệu chứng, xem nguyên nhân, cách kiểm tra, cách sửa, chạy luôn bước sửa (app crash: script mở thử app và đọc logcat đoán lý do) |
+| `g` | mở trang hướng dẫn `docs/guide.html` trong trình duyệt |
+| `r` | kiểm tra lại trạng thái |
+
+Toàn bộ chữ giải thích nằm ở `docs/help.json`, dùng chung cho bản Windows, bản Linux và trang `docs/guide.html`.
+Sửa nội dung ở đó rồi chạy `python helpers/build_guide.py` để cập nhật trang hướng dẫn.
+
 ## Dùng nhanh (Windows)
 
 1. Tải repo về (Code > Download ZIP), giải nén ra một thư mục, ví dụ `C:\TheMythOf_Mobile`.
 2. Mở **Burp Suite**. Bật listener cổng `8080` và tick **Support invisible proxying** (script sẽ kiểm tra giúp).
-3. Double-click **`Start.cmd`** rồi chọn **1. Auto**.
+3. Double-click **`Start.cmd`**, xem bảng trạng thái và dòng **ĐỀ XUẤT**, bấm Enter (lần đầu thường là **1. Auto**).
 
 Lần đầu chạy, script tự tải về `tools\`: platform-tools (nếu chưa có adb), Python venv có frida, frida-server đúng version,
 rootAVD (nếu cần root) và các script hook. Những lần sau thì dùng lại.
@@ -37,7 +59,7 @@ Chỉ có những việc sau là bạn phải làm tay, và script sẽ dừng l
 ## Các chế độ
 
 ```
-.\mobile.ps1                 menu (Start.cmd mở cái này)
+.\mobile.ps1                 màn hình chính: bảng trạng thái + đề xuất + giải thích (Start.cmd mở cái này)
 .\mobile.ps1 auto            chạy 9 giai đoạn từ đầu đến cuối
 .\mobile.ps1 resume          sau khi tắt/mở máy ảo: kiểm tra + khôi phục cấu hình bị mất
 .\mobile.ps1 check           chỉ kiểm tra, in bảng OK/FAIL, không sửa gì
@@ -149,6 +171,9 @@ Sau đó app chạy qua lớp dịch ARM, tức là quay về trường hợp �
 Dùng khi Frida không hook được app Flutter (điển hình: app chỉ có `libflutter.so` arm64 trên emulator x86_64).
 Chạy **10. Patch-apk** (`.\mobile.ps1 patch-apk`), hoặc trả lời `y` khi giai đoạn hook đề nghị. Script sẽ:
 
+0. **Mở thử app** (không Frida) 8 giây. App crash thì đọc logcat: crash trong lớp dịch ARM (`ndk_translation` +
+   `Fatal signal`) nghĩa là máy ảo không chạy được bản build này, patch cũng không cứu được, script dừng
+   (vẫn cho tạo file APK đã patch để cài lên điện thoại thật nếu bạn muốn).
 1. Kéo APK của app về, **lưu bản gốc** vào `work\apps\<pkg>\original-<versionCode>\`.
 2. `helpers\patch_apk.py` lấy `lib/<abi>/libflutter.so`, tìm hàm `ssl_verify_peer_cert` của BoringSSL
    (pattern NVISO / `extra-patterns.json`, không khớp thì tự lần theo chuỗi `ssl/handshake.cc` như flutter-scan),
