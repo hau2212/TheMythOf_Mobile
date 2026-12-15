@@ -88,24 +88,23 @@ adb shell
 su
 ```
 
+Hai chỗ cần CA: `/system/etc/security/cacerts` (Dart/Flutter, Java Android ≤ 13) và
+`/apex/com.android.conscrypt/cacerts` (Java Android 14+). App chạy trong mount namespace riêng của zygote, nên phải
+bind trong namespace của zygote và từng app đang chạy, không chỉ trong shell của bạn.
+
 ```sh
 H=<HASH>
-T=/data/local/tmp/tmm-ca-copy
-rm -rf $T; mkdir -p -m 700 $T
-if [ -d /apex/com.android.conscrypt/cacerts ]; then cp /apex/com.android.conscrypt/cacerts/* $T/; else cp /system/etc/security/cacerts/* $T/; fi
-mount -t tmpfs tmpfs /system/etc/security/cacerts
-mv $T/* /system/etc/security/cacerts/
-cp /data/local/tmp/$H.0 /system/etc/security/cacerts/
-chown root:root /system/etc/security/cacerts/*
-chmod 644 /system/etc/security/cacerts/*
-chcon u:object_r:system_file:s0 /system/etc/security/cacerts/*
-# Android 14+: bind vào APEX trong namespace của zygote và các app
-if [ -d /apex/com.android.conscrypt/cacerts ]; then
-  ZP="$(pidof zygote) $(pidof zygote64)"
-  for Z in $ZP; do nsenter --mount=/proc/$Z/ns/mnt -- /bin/mount --bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts; done
-  for Z in $ZP; do for P in $(ps -o PID -P $Z | grep -v PID); do nsenter --mount=/proc/$P/ns/mnt -- /bin/mount --bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts & done; done
-  wait
-fi
+S=/system/etc/security/cacerts; A=/apex/com.android.conscrypt/cacerts; K=/data/local/tmp/tmm-cacerts; T=/data/local/tmp/tmm-ca-copy
+rm -rf $T; mkdir -p $T $K
+if [ -d $A ] && [ -n "$(ls $A)" ]; then cp $A/* $T/; else cp $S/* $T/; fi    # CA gốc
+cp $T/* $K/; rm -rf $T
+cp /data/local/tmp/$H.0 $K/                                                     # + CA Burp
+chown -R root:root $K; chmod 755 $K; chmod 644 $K/*; chcon -R u:object_r:system_file:s0 $K
+b() { if [ "$1" = self ]; then N=""; else N="nsenter --mount=/proc/$1/ns/mnt --"; fi; $N /bin/mount --bind $K $S; [ -d $A ] && $N /bin/mount --bind $K $A; return 0; }
+b self
+for Z in $(pidof zygote) $(pidof zygote64); do b $Z; for P in $(ps -o PID -P $Z | grep -v PID); do b $P; done; done
+# kiểm tra từ góc nhìn của zygote (app mở sau sẽ thấy giống vậy)
+nsenter --mount=/proc/$(pidof zygote64)/ns/mnt -- ls $S/$H.0 $A/$H.0
 ```
 
 Muốn CA tồn tại qua reboot: cài CA vào User store (Settings > Security > Install certificate), rồi cài module Magisk
@@ -232,8 +231,10 @@ frida-ps -U
 ```
 
 2. **Attach thay vì spawn**: mở app bình thường rồi `frida -U -n <PKG> -l script.js`.
-3. **Bỏ Frida**: chỉ DNAT + CA Burp trong system store. Chỉ đủ cho app **Java/Kotlin** không pin cert.
-   App **Flutter thì không**: Dart không dùng CA hệ thống, Burp sẽ báo lỗi TLS.
+3. **Bỏ Frida**: chỉ DNAT + CA Burp trong system store. Đủ cho app không pin cert, **kể cả Flutter**:
+   Dart trên Android đọc CA từ `/system/etc/security/cacerts`. Android 14+ phải bind CA vào cả thư mục này
+   lẫn `/apex/com.android.conscrypt/cacerts`, trong namespace của zygote (xem `helpers/device_ca.sh`).
+   Burp vẫn báo lỗi TLS ở mọi host thì app có pin cert.
 4. App Flutter arm64, hoặc app có pin cert thật, thì cần **patch APK** (mục dưới), **máy Android thật**
    đúng kiến trúc, hoặc xin bản APK có lib x86_64.
 

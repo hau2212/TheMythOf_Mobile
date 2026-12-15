@@ -230,9 +230,8 @@ function Show-AppWarnings($Prof) {
     if ($Prof.Translated -and $Prof.Framework -eq 'Flutter') {
         Bad "App Flutter chỉ có lib $($Prof.AppAbi), máy ảo là ${devAbi}: app chạy qua lớp dịch ARM."
         Hint 'Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.'
-        Hint 'Chế độ không Frida cũng không giải mã được: Dart không dùng CA hệ thống.'
-        Hint 'Script sẽ chỉ ép traffic sang Burp (để bạn thấy host/kết nối) và KHÔNG chạy Frida.'
-        Hint 'Để đọc được HTTPS (nếu app vẫn MỞ ĐƯỢC qua lớp dịch): Patch-apk (menu 10) - patch libflutter.so arm64 trong APK,'
+        Hint 'Script sẽ ép traffic sang Burp và KHÔNG chạy Frida. Dart đọc CA hệ thống (đã bind), nên app không pin cert thì vẫn đọc được HTTPS.'
+        Hint 'Nếu Burp báo lỗi TLS (app có pin) và app vẫn MỞ ĐƯỢC qua lớp dịch: Patch-apk (menu 10) - patch libflutter.so arm64 trong APK,'
         Hint 'hoặc xin bản APK có lib x86_64 (universal), hoặc dùng máy Android thật arm64.'
         return
     }
@@ -242,7 +241,7 @@ function Show-AppWarnings($Prof) {
         Hint "Script sẽ dùng frida-server bản $($Prof.FridaArch) chạy qua lớp dịch; hỏng thì tự chuyển sang chế độ không Frida."
         if ($Prof.HookMode -eq 'none') {
             Info 'App này đang đặt ở chế độ không Frida: chỉ DNAT + CA hệ thống.'
-            if ($Prof.Framework -eq 'Flutter') { Warn 'Flutter không dùng CA hệ thống: chế độ này không giải mã được HTTPS của app.' }
+            if ($Prof.Framework -eq 'Flutter') { Info 'Flutter: chế độ này đọc được HTTPS nếu app không pin cert (Dart đọc CA hệ thống đã bind).' }
         }
     }
     switch -Wildcard ($Prof.Framework) {

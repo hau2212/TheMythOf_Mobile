@@ -13,7 +13,8 @@ from . import stages as S
 BOARD_STAGES = ['host', 'java', 'sdk', 'kvm', 'avd', 'device', 'root', 'burp', 'cert', 'app', 'frida', 'redirect']
 NEEDS = {'sdk': ['java'], 'avd': ['sdk'], 'device': ['sdk'], 'root': ['device'], 'cert': ['device', 'root', 'burp'],
          'app': ['device'], 'frida': ['root', 'app'], 'redirect': ['root', 'app']}
-GROUPS = [('CHẠY', [('1', 'auto'), ('3', 'resume'), ('8', 'hook')]),
+GROUPS = [('CHẠY NHANH (APK + CA + proxy)', [('15', 'run'), ('16', 'run-stop')]),
+          ('CHẠY', [('1', 'auto'), ('3', 'resume'), ('8', 'hook')]),
           ('APP', [('7', 'app'), ('12', 'patch-apk'), ('13', 'unpatch-apk'), ('14', 'antidetect'), ('9', 'flutter-scan')]),
           ('MÔI TRƯỜNG / MÁY ẢO', [('2', 'setup'), ('6', 'avd')]),
           ('KIỂM TRA / HỌC', [('4', 'check'), ('5', 'learn')]),

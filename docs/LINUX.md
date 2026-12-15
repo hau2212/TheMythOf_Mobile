@@ -12,7 +12,12 @@ git clone https://github.com/hau2212/TheMythOf_Mobile.git
 cd TheMythOf_Mobile
 ./start.sh            # menu
 ./start.sh auto       # từ đầu đến cuối
+./start.sh run --apk app.apk --ca burp.der --proxy http://127.0.0.1:8080   # chạy nhanh: chỉ cần APK + CA + proxy
 ```
+
+Chạy nhanh dùng máy ảo riêng `TMM_Lab_API36` (Android 16), traffic qua `helpers/sni_shim.py` + `-http-proxy` của
+emulator (không cần iptables), CA bind vào `/system/etc/security/cacerts` + APEX. Không có màn hình đồ hoạ thì tự chạy
+`-no-window` với GPU `swiftshader_indirect`. Chi tiết ở README, mục *Chạy nhanh*.
 
 **Chạy bằng user thường, đừng `sudo ./start.sh`.** Nếu chạy bằng root, SDK và máy ảo sẽ thuộc root và Android Studio của
 bạn không dùng được. Chỗ nào cần sudo (cài gói, nhóm kvm) script sẽ in lệnh ra, hỏi bạn, và bạn tự gõ mật khẩu.
@@ -34,7 +39,7 @@ màn hình và ghi vào `logs/report-*.md` theo từng giai đoạn.
 | 6 | Bật máy ảo | chạy emulator nền (log ở `logs/emulator-<tên>.log`), chờ boot, nhận loại image (có GMS / Play Store không) | - |
 | 7 | Root | `adb root`; image Google Play thì tải `rootAVD.sh`, patch ramdisk, cold boot, cài Magisk | mở Magisk, bấm **Grant** |
 | 8 | Burp | kiểm tra cổng, thử bắt tay TLS trực tiếp (biết invisible proxying bật chưa), tải CA, tính hash | cấu hình listener |
-| 9 | CA hệ thống | inject tạm bằng tmpfs (Android 14+ thì bind vào APEX) | - |
+| 9 | CA hệ thống | bind kho CA gộp vào `/system/etc/security/cacerts` (Dart/Flutter, Java ≤13) và APEX (Java 14+) trong namespace zygote + app | - |
 | 10 | App | chọn app đã cài / cài từ `apps/` / mở Play Store; nhận diện framework và kiến trúc lib | chọn; bấm Install trên Play Store |
 | 11 | frida-server | đúng version client, đúng kiến trúc **app** chạy | - |
 | 12 | iptables | DNAT theo UID trong chain `TMM_OUT`, chặn QUIC/IPv6 | - |
@@ -79,6 +84,9 @@ Muốn tạo thêm máy ảo hoặc đổi máy: `./start.sh avd`.
 ./start.sh unpatch-apk     cài lại bản gốc đã lưu lúc patch
 ./start.sh clean           gỡ iptables, tắt frida
 ./start.sh prefetch        tải trước frida-server, rootAVD, script hook
+./start.sh antidetect      tự vượt kiểm tra root / máy ảo (quét + ẩn + ghi audit)
+./start.sh run             chạy nhanh: --apk --ca --proxy [--script hook.js] [--fresh] [--gpu M] [--headless]
+./start.sh run-stop        tắt máy ảo + shim + frida của chế độ chạy nhanh
 
 Tuỳ chọn: --package <id>  --serial <emulator-5554>  -y (tự đồng ý các câu xin phép)  -n (không hỏi gì)
 ```

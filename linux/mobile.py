@@ -16,6 +16,10 @@
   ./start.sh clean            gỡ iptables, tắt frida, gỡ proxy hệ thống
   ./start.sh prefetch         tải trước công cụ (frida-server, rootAVD, script hook)
   ./start.sh update-hooks     tải lại script hook mới nhất
+  ./start.sh run --apk app.apk --ca burp.der --proxy http://127.0.0.1:8080 [--script hook.js] [--fresh]
+                              CHẠY NHANH: tự dựng SDK + image Android 16, máy ảo riêng, CA hệ thống, traffic qua Burp,
+                              cài app (đúng ABI), frida-server. Thiếu tham số thì script hỏi.
+  ./start.sh run-stop         tắt máy ảo + shim của phiên chạy nhanh
 
 Tuỳ chọn: --package <id>  --serial <emulator-5554>  -y (tự đồng ý)  -n (không hỏi gì)
 """
@@ -32,11 +36,13 @@ from tmm import frida as F        # noqa: E402
 from tmm import patch as P        # noqa: E402
 from tmm import dashboard as DB    # noqa: E402
 from tmm import redirect as R     # noqa: E402
+from tmm import quick as Q        # noqa: E402
 from tmm import sdk as K          # noqa: E402
 from tmm import stages as S       # noqa: E402
 
 ACTIONS = ['menu', 'auto', 'setup', 'avd', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan', 'antidetect',
-           'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk']
+           'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk', 'run', 'run-stop']
+QUICK = {}
 
 
 def reset_run():
@@ -98,6 +104,15 @@ def action(name):
                         S.pipeline('hook', 'auto')
         elif name == 'hook':
             S.pipeline('hook', 'auto')
+        elif name == 'run':
+            q = dict(QUICK)
+            QUICK.clear()
+            Q.run(q.get('apk'), q.get('ca'), q.get('proxy'), q.get('scripts') or [], q.get('fresh', False),
+                  q.get('gpu'), q.get('headless'), 'ca' in q)
+        elif name == 'run-stop':
+            C.title('Dừng phiên chạy nhanh')
+            Q.stop_session()
+            C.ok('Đã dừng (máy ảo %s vẫn giữ dữ liệu, lần sau chạy lại là có).' % Q.AVD)
         elif name == 'flutter-scan':
             if S.pipeline('base', 'auto'):
                 D.device_info()
@@ -198,7 +213,10 @@ MENU = [('1', 'auto', 'Auto          từ đầu đến cuối (dừng ở bư�
         ('10', 'clean', 'Clean         gỡ iptables, tắt frida'),
         ('11', 'prefetch', 'Prefetch      tải trước công cụ'),
         ('12', 'patch-apk', 'Patch-apk     patch libflutter.so trong APK (Flutter mà Frida không hook được)'),
-        ('13', 'unpatch-apk', 'Unpatch-apk   cài lại bản gốc của app đã patch')]
+        ('13', 'unpatch-apk', 'Unpatch-apk   cài lại bản gốc của app đã patch'),
+        ('14', 'antidetect', 'Anti-detect   tự vượt kiểm tra root / máy ảo (ghi audit)'),
+        ('15', 'run', 'Chạy nhanh    chỉ cần APK + CA + proxy: tự làm máy ảo Android 16, CA, Burp, Frida'),
+        ('16', 'run-stop', 'Dừng nhanh    tắt máy ảo + shim của chế độ chạy nhanh')]
 
 
 def menu():
@@ -231,7 +249,20 @@ def main():
     ap.add_argument('--serial')
     ap.add_argument('-y', '--yes', action='store_true', help='tự đồng ý các câu hỏi xin phép (không áp dụng cho điều khoản SDK)')
     ap.add_argument('-n', '--non-interactive', action='store_true', help='không hỏi gì; bước cần làm tay sẽ bị bỏ qua')
+    g = ap.add_argument_group('chạy nhanh (run)')
+    g.add_argument('--apk', help='file .apk / .apks / .xapk hoặc thư mục split APK')
+    g.add_argument('--ca', help='CA của Burp (.der/.crt/.pem); bỏ trống = tải từ Burp')
+    g.add_argument('--proxy', help='địa chỉ Burp, vd http://127.0.0.1:8080')
+    g.add_argument('--script', action='append', default=[], help='script Frida nạp khi mở app (lặp lại được)')
+    g.add_argument('--fresh', action='store_true', help='xoá sạch dữ liệu máy ảo khi bật (-wipe-data)')
+    g.add_argument('--gpu', help='chế độ GPU của emulator (mặc định auto, không có màn hình thì swiftshader_indirect)')
+    g.add_argument('--headless', action='store_true', default=None, help='chạy emulator không cửa sổ')
     a = ap.parse_args()
+    for k in ('apk', 'ca', 'proxy', 'gpu', 'headless'):
+        if getattr(a, k) is not None:
+            QUICK[k] = getattr(a, k)
+    QUICK['scripts'] = a.script
+    QUICK['fresh'] = a.fresh
     C.load_config()
     C.load_state()
     C.OPTS['yes'] = a.yes

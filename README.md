@@ -62,6 +62,29 @@ Mở `Start.cmd` (hoặc `./start.sh`) là vào màn hình chính:
 Toàn bộ chữ giải thích nằm ở `docs/help.json`, dùng chung cho bản Windows, bản Linux và trang `docs/guide.html`.
 Sửa nội dung ở đó rồi chạy `python helpers/build_guide.py` để cập nhật trang hướng dẫn.
 
+## Chạy nhanh: chỉ cần APK + CA + proxy
+
+Không muốn đi từng giai đoạn? Đưa 3 thứ, script làm hết phần còn lại trên một máy ảo **riêng** (Android 16, API 36):
+
+```
+Windows:  Start.cmd run -Apk "apps\Long Chill v1.2.5 (43).apk" -Ca burp.der -Proxy http://127.0.0.1:8080
+Linux:    ./start.sh run --apk "apps/Long Chill v1.2.5 (43).apk" --ca burp.der --proxy http://127.0.0.1:8080
+          (hoặc menu: Windows 13 / Linux 15 "Chạy nhanh"; thiếu tham số thì script hỏi, Enter ở CA = tải từ Burp)
+```
+
+| Bước | Script làm gì |
+|---|---|
+| 1. Đọc APK (`helpers/apk_info.py`) | chọn kiến trúc có **đủ** lib: `x86_64` chạy thẳng, không thì `arm64-v8a` chạy qua lớp dịch ARM của máy ảo; nhận `.apk`, `.apks`, `.xapk`, thư mục split |
+| 2. SDK + máy ảo | tải cmdline-tools, platform-tools, emulator, image `android-36;google_apis;x86_64` (hỏi điều khoản SDK một lần), tạo AVD `TMM_Lab_API36` (giữ dữ liệu giữa các lần; `-Fresh`/`--fresh` để xoá sạch) |
+| 3. Burp + shim (`helpers/sni_shim.py`) | emulator chạy với `-http-proxy` trỏ vào shim; shim đọc SNI rồi gửi `CONNECT host:port` cho Burp. **Mọi** kết nối TCP của máy ảo qua Burp, không cần iptables, Burp để chế độ thường |
+| 4. CA (`helpers/device_ca.sh`) | `adb root`, bind CA Burp vào `/system/etc/security/cacerts` (Dart/Flutter đọc chỗ này) **và** `/apex/com.android.conscrypt/cacerts` (Java Android 14+), trong namespace của zygote và mọi app |
+| 5. App + Frida | cài đúng `--abi`, `setenforce 0`, frida-server tên ngẫu nhiên ở cổng `27142` (đã `adb forward`), mở app; có `-Script hook.js` / `--script hook.js` thì mở qua Frida |
+| 6. Kiểm tra | app tự tắt thì đọc logcat đoán lý do (lớp dịch ARM, thiếu lib, Java crash...) |
+
+Xong việc: gõ `x` ở cuối, hoặc `Start.cmd run-stop` / `./start.sh run-stop`. Log từng kết nối qua shim: `logs/quick-shim.log`.
+App không pin chứng chỉ (kể cả Flutter) là đọc được ngay trong Burp; lỗi TLS ở mọi host của app = app có pin, khi đó
+thêm script Frida hoặc dùng patch-apk. Lib arm64 chạy qua lớp dịch thì Frida chỉ hook được tầng Java.
+
 ## Dùng nhanh (Windows)
 
 1. Tải repo về (Code > Download ZIP), giải nén ra một thư mục, ví dụ `C:\TheMythOf_Mobile`.
@@ -98,6 +121,8 @@ Chỉ có những việc sau là bạn phải làm tay, và script sẽ dừng l
 .\mobile.ps1 clean           gỡ iptables, tắt frida-server, gỡ proxy hệ thống
 .\mobile.ps1 prefetch        tải trước mọi công cụ (để dùng khi không có mạng)
 .\mobile.ps1 update-hooks    tải lại script hook mới nhất
+.\mobile.ps1 run             CHẠY NHANH: -Apk <file> -Ca <burp.der> -Proxy http://127.0.0.1:8080 [-Script hook.js] [-Fresh] [-Headless]
+.\mobile.ps1 run-stop        tắt máy ảo + shim của chế độ chạy nhanh
 
 Tuỳ chọn: -Package <id>  -Serial <emulator-5554>  -Yes  -NonInteractive
 ```
@@ -118,7 +143,7 @@ Giai đoạn nào cũng chạy theo vòng: **kiểm tra → (tự sửa hoặc d
 | 2 | Máy ảo | liệt kê AVD, bật máy ảo, chờ boot, ghi nhớ `boot_id` | - |
 | 3 | Root | thử `adb root`; không được thì tải **rootAVD** và patch `ramdisk.img`, cold boot, cài Magisk | không |
 | 4 | Burp | kiểm tra cổng, **thử bắt tay TLS trực tiếp** để biết invisible proxying đã bật chưa, tải CA, tính hash `<hash>.0` | - |
-| 5 | CA trong system store | inject tạm bằng tmpfs, có xử lý `/apex/com.android.conscrypt` cho Android 14+ | **có** |
+| 5 | CA trong system store | bind CA vào `/system/etc/security/cacerts` (Dart/Flutter) và `/apex/com.android.conscrypt/cacerts` (Java 14+), trong namespace zygote + app | **có** |
 | 6 | App | chọn app / cài từ `apps\` / mở Play Store; kéo APK về để nhận diện Flutter, React Native, Xamarin, Unity, Java; xác định app chạy bằng lib kiến trúc nào | UID đổi khi cài lại app |
 | 7 | frida-server | tải đúng version client và **đúng kiến trúc mà app chạy**, push, chạy bằng root | **có** |
 | 8 | iptables | DNAT theo UID sang `10.0.2.2:8080` trong chain riêng `TMM_OUT`, chặn QUIC/IPv6, gỡ proxy hệ thống cũ | **có** |
@@ -167,8 +192,9 @@ vì abilist có liệt kê cả arm64 nhờ lớp dịch). Sau đó script đi t
    `/data/local/tmp/frida-server-<arch>` rồi symlink, nên đổi qua lại giữa các app không phải push lại.
 2. Chạy không được thì thử **attach** thay vì spawn (mở app bình thường rồi Frida bám vào).
 3. Vẫn không được thì chuyển app sang **chế độ không Frida**: chỉ DNAT + CA Burp trong system store.
-   Cách này chỉ giải mã được app **Java/Kotlin** không pin cert. App **Flutter thì không**: Dart không dùng
-   CA hệ thống mà dùng bộ CA riêng biên dịch sẵn, nên Burp chỉ thấy kết nối kèm lỗi TLS.
+   Cách này giải mã được app không pin cert, **kể cả Flutter**: Dart trên Android đọc CA từ
+   `/system/etc/security/cacerts`, và giai đoạn cert bind CA Burp vào đó (cùng APEX cho Java) trong namespace
+   của zygote và mọi app. Burp báo lỗi TLS ở mọi host của app thì app có pin cert: cần patch-apk / máy thật.
    Lựa chọn này được ghi vào `profiles\<package>.json` (`HookMode: none`) để lần sau khỏi thử lại;
    chọn lại app từ menu **5. App** sẽ đặt về mặc định để thử Frida lần nữa.
 
@@ -265,10 +291,13 @@ Lib `armeabi-v7a` thì chỉ kiểm tra được pattern có sẵn.
 start.sh, linux/             bản Linux (linux/mobile.py + linux/tmm/*.py)
 Start.cmd, mobile.ps1        bản Windows: menu + lệnh
 config.json                  cấu hình
-lib\                         Common, Device (adb/root/rootAVD), Burp (CA), App, Frida, Redirect (iptables), Patch (patch-apk), Stages
+lib\                         Common, Device (adb/root/rootAVD), Burp (CA), App, Frida, Redirect (iptables), Patch (patch-apk), Quick (chạy nhanh), Stages
 helpers\flutter_scan.py      kiểm tra/tìm pattern libflutter.so (chỉ dùng thư viện chuẩn Python)
 helpers\patch_apk.py         patch-apk: patch libflutter.so, đóng gói + ký lại APK (dùng chung Windows/Linux)
 helpers\axml.py              sửa AndroidManifest.xml dạng binary (thêm/sửa meta-data, vd tắt Impeller)
+helpers\apk_info.py          chạy nhanh: đọc APK/split, chọn ABI đủ lib, package + version
+helpers\sni_shim.py          chạy nhanh: proxy nhỏ đọc SNI, CONNECT tới Burp bằng tên miền
+helpers\device_ca.sh         chạy trên máy ảo: bind CA vào /system/etc/security/cacerts + APEX (zygote + app)
 hooks\flutter\extra-patterns.json   pattern Flutter bổ sung
 hooks\custom\                script Frida của bạn
 apps\                        thả .apk/.apks/.xapk vào đây

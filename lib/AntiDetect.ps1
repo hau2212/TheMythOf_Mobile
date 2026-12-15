@@ -1,4 +1,4 @@
-# AntiDetect.ps1 - giai doan chong phat hien root/may ao: goi helpers\antidetect.py
+﻿# AntiDetect.ps1 - giai doan chong phat hien root/may ao: goi helpers\antidetect.py
 # (dung chung Windows/Linux). Chi kiem thu CO UY QUYEN.
 
 function Invoke-AntiDetect([string]$Step = 'all') {

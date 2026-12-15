@@ -6,9 +6,9 @@
       "  App trên máy ảo ──HTTPS──► iptables (DNAT theo UID app) ──► Burp 10.0.2.2:8080 ──► Server thật",
       "",
       "  Để Burp đọc được nội dung HTTPS, app phải TIN chứng chỉ của Burp:",
-      "    - App Java/Kotlin, WebView, Firebase: dùng CA hệ thống  -> cài CA Burp vào system store",
-      "    - App Flutter: tự kiểm tra chứng chỉ trong libflutter.so -> Frida tắt kiểm tra lúc chạy",
-      "                                                              (hoặc patch-apk sửa sẵn trong APK)",
+      "    - App Java/Kotlin, WebView, Firebase, cả Flutter/Dart: đọc CA hệ thống -> cài CA Burp vào system store",
+      "    - App có pin chứng chỉ (Flutter hay Java): Frida tắt kiểm tra lúc chạy",
+      "                                                (hoặc patch-apk sửa sẵn libflutter.so trong APK)",
       "",
       "  Vì sao không dùng proxy Wi-Fi? Flutter và nhiều app bỏ qua proxy hệ thống,",
       "  nên script ép traffic của RIÊNG app đó sang Burp bằng iptables (cần root)."
@@ -17,7 +17,7 @@
       "Chuẩn bị máy: adb, Python, Frida, máy ảo, root",
       "Chuẩn bị Burp: listener + CA, cài CA vào máy ảo",
       "Chọn app: nhận diện Flutter/Java, kiến trúc lib",
-      "Tắt kiểm tra chứng chỉ: Frida (hoặc patch-apk)",
+      "Tắt pin chứng chỉ (nếu app có): Frida (hoặc patch-apk)",
       "Ép traffic của app sang Burp: iptables",
       "Mở app, xem HTTP history trong Burp"
     ]
@@ -229,6 +229,37 @@
         "Nếu audit báo RASP native hoặc Play Integrity: cần điện thoại thật arm64, hoặc xin build tắt bảo vệ / whitelist thiết bị.",
         "Ghi trong báo cáo: đã can thiệp cơ chế chống phát hiện (MASVS-RESILIENCE)."
       ]
+    },
+    "run": {
+      "name": "Chạy nhanh",
+      "short": "chỉ cần APK + CA + proxy: tự làm máy ảo Android 16, CA, Burp, Frida",
+      "what": [
+        "Đọc APK, chọn kiến trúc có ĐỦ lib: x86_64 chạy thẳng, không thì arm64-v8a chạy qua lớp dịch ARM của máy ảo.",
+        "Tự tải Android SDK + image Android 16 (API 36) Google APIs x86_64, tạo máy ảo riêng TMM_Lab_API36 (giữ dữ liệu giữa các lần chạy).",
+        "Đứng giữa bằng sni_shim: emulator chạy với -http-proxy trỏ vào shim, shim đọc SNI rồi CONNECT tới Burp. Mọi TCP của máy ảo qua Burp, không cần iptables, Burp chế độ thường.",
+        "adb root, bind CA Burp vào /system/etc/security/cacerts (Dart/Flutter) và /apex/.../cacerts (Java), cài app, chạy frida-server tên ngẫu nhiên ở cổng 27142, mở app (kèm script Frida nếu có)."
+      ],
+      "when": [
+        "Có file APK (bản có lib arm64 cũng được) và muốn chạy ngay, không cấu hình từng bước.",
+        "App bỏ qua proxy Wi-Fi hoặc chạy trên máy ảo khác bị lỗi."
+      ],
+      "you": [
+        "Mở Burp trước (listener 127.0.0.1:8080 là đủ).",
+        "Đưa: đường dẫn APK, file CA Burp (hoặc Enter để tải từ Burp), địa chỉ proxy. Lần đầu đồng ý điều khoản Android SDK.",
+        "Windows: Start.cmd run -Apk app.apk -Ca burp.der -Proxy http://127.0.0.1:8080   |   Linux: ./start.sh run --apk app.apk --ca burp.der --proxy http://127.0.0.1:8080",
+        "Xong việc: run-stop (hoặc gõ x ở cuối) để tắt máy ảo + shim."
+      ]
+    },
+    "run-stop": {
+      "name": "Dừng nhanh",
+      "short": "tắt máy ảo + shim của chế độ chạy nhanh",
+      "what": [
+        "Tắt máy ảo TMM_Lab_API36 của phiên chạy nhanh, sni_shim và frida (Linux), gỡ adb forward. Dữ liệu máy ảo vẫn giữ."
+      ],
+      "when": [
+        "Xong việc với chế độ chạy nhanh."
+      ],
+      "you": []
     }
   },
   "stages": {
@@ -282,9 +313,9 @@
     },
     "cert": {
       "name": "CA Burp trong máy ảo",
-      "what": "File <hash>.0 của CA Burp nằm trong system store của Android.",
-      "why": "App Java/WebView/Firebase chỉ tin CA hệ thống, không tin CA người dùng.",
-      "fix": "Inject CA tạm (tmpfs; Android 14 vào cả namespace của zygote). Mất sau reboot -> Resume làm lại."
+      "what": "File <hash>.0 của CA Burp nằm trong kho CA hệ thống mà app nhìn thấy (cả đường /system lẫn APEX).",
+      "why": "App Java/WebView/Firebase tin CA hệ thống (không tin CA người dùng); Flutter/Dart cũng đọc /system/etc/security/cacerts.",
+      "fix": "Bind CA Burp vào /system/etc/security/cacerts và /apex/.../cacerts trong namespace của zygote và mọi app (không remount). Mất sau reboot -> Resume làm lại."
     },
     "app": {
       "name": "App cần test",
@@ -335,17 +366,17 @@
       "id": "tls-error",
       "title": "Burp thấy kết nối nhưng báo lỗi TLS (certificate_unknown / bad_certificate)",
       "causes": [
-        "App không tin CA Burp: Frida chưa hook được (Flutter) hoặc app có pin chứng chỉ.",
-        "CA Burp chưa vào system store (request Java/WebView lỗi)."
+        "CA Burp chưa vào kho CA hệ thống mà app nhìn thấy (máy ảo vừa reboot, hoặc app mở trước khi cài CA).",
+        "App có pin chứng chỉ (Flutter hay Java) mà Frida chưa hook được."
       ],
       "checks": [
         "Burp > Dashboard > Event log: xem host nào lỗi.",
         "Log Frida trong logs\\ (dòng ssl_verify_peer_cert)."
       ],
       "fixes": [
-        "Lỗi ở mọi host của app Flutter: chạy Hook (script thử các cách), hoặc Flutter-scan nếu log báo could not be located.",
-        "Lỗi chỉ ở host Google/Firebase: chạy Resume để cài lại CA.",
-        "Flutter chạy qua lớp dịch (Frida không hook được): Patch-apk."
+        "Chạy Resume (cài lại CA) rồi mở lại app: app không pin cert, kể cả Flutter, sẽ đọc được.",
+        "Lỗi ở mọi host dù CA đã OK = app pin cert: chạy Hook (Frida tắt kiểm tra), Flutter-scan nếu log báo could not be located.",
+        "Flutter chạy qua lớp dịch (Frida không hook được) mà có pin: Patch-apk."
       ],
       "action": "hook"
     },
@@ -507,6 +538,18 @@
         [
           "11",
           "unpatch-apk"
+        ],
+        [
+          "12",
+          "antidetect"
+        ],
+        [
+          "13",
+          "run"
+        ],
+        [
+          "14",
+          "run-stop"
         ]
       ]
     },
@@ -580,6 +623,18 @@
         [
           "13",
           "unpatch-apk"
+        ],
+        [
+          "14",
+          "antidetect"
+        ],
+        [
+          "15",
+          "run"
+        ],
+        [
+          "16",
+          "run-stop"
         ]
       ]
     }

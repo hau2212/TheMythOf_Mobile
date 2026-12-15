@@ -15,17 +15,28 @@
     .\mobile.ps1 clean           gỡ iptables, tắt frida-server, gỡ proxy hệ thống
     .\mobile.ps1 prefetch        tải trước mọi công cụ
     .\mobile.ps1 update-hooks    tải lại script hook mới nhất (NVISO, HTTP Toolkit)
+    .\mobile.ps1 run -Apk app.apk -Ca burp.der -Proxy http://127.0.0.1:8080 [-Script hook.js] [-Fresh]
+                                 CHẠY NHANH: tự tải SDK + image Android 16, máy ảo riêng, CA hệ thống, traffic qua Burp,
+                                 cài app (đúng ABI), frida-server. Thiếu tham số thì script hỏi.
+    .\mobile.ps1 run-stop        tắt máy ảo + shim của phiên chạy nhanh
 
   Tuỳ chọn: -Package <id>  -Serial <emulator-5554>  -Yes (tự đồng ý)  -NonInteractive
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('menu', 'auto', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan', 'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk', 'antidetect')]
+    [ValidateSet('menu', 'auto', 'resume', 'check', 'learn', 'app', 'hook', 'flutter-scan', 'clean', 'prefetch', 'update-hooks', 'patch-apk', 'unpatch-apk', 'antidetect', 'run', 'run-stop')]
     [string]$Action = 'menu',
     [string]$Package,
     [string]$Serial,
     [switch]$Yes,
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+    [string]$Apk,
+    [string]$Ca,
+    [string]$Proxy,
+    [string[]]$Script,
+    [switch]$Fresh,
+    [string]$Gpu = 'auto',
+    [switch]$Headless
 )
 
 # Lưu tham số trước khi nạp lib (lib có biến script trùng tên như $Serial, $NonInteractive).
@@ -33,6 +44,7 @@ $argPackage = $Package
 $argSerial = $Serial
 $argYes = [bool]$Yes
 $argNonInteractive = [bool]$NonInteractive
+$argQuick = @{ Apk = $Apk; Ca = $Ca; Proxy = $Proxy; Scripts = @($Script | ForEach-Object { $_ -split ',' } | Where-Object { $_ }); Fresh = [bool]$Fresh; Gpu = $Gpu; Headless = [bool]$Headless; CaGiven = $PSBoundParameters.ContainsKey('Ca') }
 
 $ErrorActionPreference = 'Continue'
 $script:TMM = $PSScriptRoot
@@ -42,7 +54,7 @@ if ($env:OS -eq 'Windows_NT') {
     Get-ChildItem -Path $PSScriptRoot -Recurse -File -Include '*.ps1', '*.cmd', '*.py' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
 }
 
-foreach ($f in @('Common', 'Device', 'Burp', 'App', 'Frida', 'Redirect', 'Patch', 'AntiDetect', 'Stages', 'Dashboard')) {
+foreach ($f in @('Common', 'Device', 'Burp', 'App', 'Frida', 'Redirect', 'Patch', 'AntiDetect', 'Quick', 'Stages', 'Dashboard')) {
     . (Join-Path (Join-Path $PSScriptRoot 'lib') "$f.ps1")
 }
 
@@ -52,6 +64,7 @@ $script:PackageArg = $argPackage
 $script:SerialArg = $argSerial
 $script:AssumeYes = $argYes
 $script:NonInteractive = $argNonInteractive
+$script:QuickArgs = $argQuick
 
 function Reset-Run {
     $script:Report = New-Object System.Collections.ArrayList
@@ -104,6 +117,16 @@ function Invoke-Action([string]$Name) {
             }
             'hook' {
                 [void](Invoke-Pipeline 'hook' 'auto')
+            }
+            'run' {
+                $q = $script:QuickArgs
+                [void](Invoke-QuickRun -Apk $q.Apk -Ca $q.Ca -Proxy $q.Proxy -Scripts $q.Scripts -Fresh:$q.Fresh -Gpu $q.Gpu -Headless:$q.Headless -CaGiven:$q.CaGiven)
+                $script:QuickArgs = @{ Apk = ''; Ca = $null; Proxy = ''; Scripts = @(); Fresh = $false; Gpu = 'auto'; Headless = $false; CaGiven = $false }
+            }
+            'run-stop' {
+                Title 'Dừng phiên chạy nhanh'
+                Stop-QuickSession
+                Ok 'Đã dừng (máy ảo TMM_Lab_API36 vẫn giữ dữ liệu, lần sau chạy lại là có).'
             }
             'flutter-scan' {
                 if (Invoke-Pipeline 'base' 'auto') {
@@ -233,11 +256,13 @@ function Show-Menu {
         Say '  10. Patch-apk     patch libflutter.so trong APK (Flutter mà Frida không hook được)'
         Say '  11. Unpatch-apk   cài lại bản gốc của app đã patch'
         Say '  12. Anti-detect   tự vượt kiểm tra root / máy ảo (ghi audit)'
+        Say '  13. Chạy nhanh    chỉ cần APK + CA + proxy: tự làm máy ảo Android 16, CA, Burp, Frida'
+        Say '  14. Dừng nhanh    tắt máy ảo + shim của chế độ chạy nhanh'
         Say '   0. Thoát'
         $a = Read-Host '  Chọn'
-        $map = @{ '1' = 'auto'; '2' = 'resume'; '3' = 'check'; '4' = 'learn'; '5' = 'app'; '6' = 'hook'; '7' = 'flutter-scan'; '8' = 'clean'; '9' = 'prefetch'; '10' = 'patch-apk'; '11' = 'unpatch-apk'; '12' = 'antidetect' }
+        $map = @{ '1' = 'auto'; '2' = 'resume'; '3' = 'check'; '4' = 'learn'; '5' = 'app'; '6' = 'hook'; '7' = 'flutter-scan'; '8' = 'clean'; '9' = 'prefetch'; '10' = 'patch-apk'; '11' = 'unpatch-apk'; '12' = 'antidetect'; '13' = 'run'; '14' = 'run-stop' }
         if ($a -eq '0' -or $a -eq 'q') { return }
-        if ($map.ContainsKey("$a")) { Invoke-Action $map["$a"] } else { Warn 'Chọn 0-12' }
+        if ($map.ContainsKey("$a")) { Invoke-Action $map["$a"] } else { Warn 'Chọn 0-14' }
     }
 }
 

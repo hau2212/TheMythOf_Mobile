@@ -120,16 +120,16 @@ function Show-BurpManual {
 #   Android <= 13: /system/etc/security/cacerts
 #   Android >= 14: /apex/com.android.conscrypt/cacerts, nhìn từ mount namespace của zygote
 function Test-SystemCert([string]$Hash) {
+    # Dart/Flutter đọc /system/etc/security/cacerts, Java Android 14+ đọc APEX: xem cả hai từ namespace của zygote.
     $lines = @(
         "H=$Hash",
-        'if [ -d /apex/com.android.conscrypt/cacerts ]; then P=/apex/com.android.conscrypt/cacerts; else P=/system/etc/security/cacerts; fi',
+        'S=/system/etc/security/cacerts; A=/apex/com.android.conscrypt/cacerts',
         'Z=$(pidof zygote64 2>/dev/null); [ -z "$Z" ] && Z=$(pidof zygote 2>/dev/null); Z=${Z%% *}',
-        'if [ -n "$Z" ] && [ "$P" = /apex/com.android.conscrypt/cacerts ] && command -v nsenter >/dev/null 2>&1; then',
-        '  nsenter --mount=/proc/$Z/ns/mnt -- ls $P/$H.0 >/dev/null 2>&1 && echo TMM_CERT_OK || echo TMM_CERT_MISSING',
-        'else',
-        '  ls $P/$H.0 >/dev/null 2>&1 && echo TMM_CERT_OK || echo TMM_CERT_MISSING',
-        'fi',
-        'echo TMM_PATH=$P'
+        'N=""; [ -n "$Z" ] && command -v nsenter >/dev/null 2>&1 && N="nsenter --mount=/proc/$Z/ns/mnt --"',
+        'OK=1; $N ls $S/$H.0 >/dev/null 2>&1 || OK=0',
+        '[ -d $A ] && { $N ls $A/$H.0 >/dev/null 2>&1 || OK=0; }',
+        '[ $OK = 1 ] && echo TMM_CERT_OK || echo TMM_CERT_MISSING',
+        'if [ -d $A ]; then echo TMM_PATH=$S,$A; else echo TMM_PATH=$S; fi'
     )
     $out = (Invoke-RootScript 'certcheck' $lines -Quiet) -join "`n"
     $path = ''
@@ -137,27 +137,21 @@ function Test-SystemCert([string]$Hash) {
     return [pscustomobject]@{ Ok = ($out -match 'TMM_CERT_OK'); Path = $path; Raw = $out }
 }
 
-# Inject tạm (mất sau reboot) theo cách của HTTP Toolkit: tmpfs đè lên cacerts, Android 14+ thì
-# bind-mount vào /apex/com.android.conscrypt/cacerts trong namespace của zygote và các app.
+# Inject tạm (mất sau reboot), không remount: dựng kho gộp (CA gốc + CA Burp) ở /data/local/tmp/tmm-cacerts rồi
+# bind-mount đè lên /system/etc/security/cacerts (Dart/Flutter + Java <= 13) VÀ /apex/com.android.conscrypt/cacerts
+# (Java Android 14+), trong namespace của shell, zygote/zygote64 và mọi app đang chạy. Giống helpers/device_ca.sh.
 function Get-CertInjectLines([string]$Hash) {
     return @(
         "H=$Hash",
-        'T=/data/local/tmp/tmm-ca-copy',
-        'rm -rf $T; mkdir -p -m 700 $T',
-        'if [ -d /apex/com.android.conscrypt/cacerts ]; then cp /apex/com.android.conscrypt/cacerts/* $T/; else cp /system/etc/security/cacerts/* $T/; fi',
-        'mount -t tmpfs tmpfs /system/etc/security/cacerts',
-        'mv $T/* /system/etc/security/cacerts/',
-        'cp /data/local/tmp/$H.0 /system/etc/security/cacerts/',
-        'chown root:root /system/etc/security/cacerts/*',
-        'chmod 644 /system/etc/security/cacerts/*',
-        'chcon u:object_r:system_file:s0 /system/etc/security/cacerts/*',
-        'if [ -d /apex/com.android.conscrypt/cacerts ]; then',
-        '  ZP="$(pidof zygote) $(pidof zygote64)"',
-        '  for Z in $ZP; do nsenter --mount=/proc/$Z/ns/mnt -- /bin/mount --bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts; done',
-        '  for Z in $ZP; do for P in $(ps -o PID -P $Z | grep -v PID); do nsenter --mount=/proc/$P/ns/mnt -- /bin/mount --bind /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts & done; done',
-        '  wait',
-        'fi',
-        'rm -rf $T',
+        'S=/system/etc/security/cacerts; A=/apex/com.android.conscrypt/cacerts; K=/data/local/tmp/tmm-cacerts; T=/data/local/tmp/tmm-ca-copy',
+        'rm -rf $T; mkdir -p $T $K',
+        'if [ -d $A ] && [ -n "$(ls $A)" ]; then cp $A/* $T/; else cp $S/* $T/; fi',
+        'cp $T/* $K/; rm -rf $T',
+        'cp /data/local/tmp/$H.0 $K/',
+        'chown -R root:root $K; chmod 755 $K; chmod 644 $K/*; chcon -R u:object_r:system_file:s0 $K',
+        'b() { if [ "$1" = self ]; then N=""; else N="nsenter --mount=/proc/$1/ns/mnt --"; fi; $N /bin/mount --bind $K $S; [ -d $A ] && $N /bin/mount --bind $K $A; return 0; }',
+        'b self',
+        'for Z in $(pidof zygote) $(pidof zygote64); do b $Z; for P in $(ps -o PID -P $Z | grep -v PID); do b $P; done; done',
         'echo TMM_CERT_INJECTED'
     )
 }

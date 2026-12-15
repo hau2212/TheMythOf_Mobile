@@ -226,9 +226,9 @@ def show_warnings(prof):
     if prof.get('Translated') and prof.get('Framework') == 'Flutter':
         C.bad('App Flutter chỉ có lib %s, máy ảo là %s: app chạy qua lớp dịch ARM.' % (prof['AppAbi'], dev_abi))
         C.hint('Frida KHÔNG hook được libflutter.so trong trường hợp này (lib nạp bằng linker riêng của lớp dịch), spawn còn làm app crash.')
-        C.hint('Chế độ không Frida cũng không giải mã được: Dart không dùng CA hệ thống.')
-        C.hint('Script sẽ chỉ ép traffic sang Burp (để bạn thấy host/kết nối) và KHÔNG chạy Frida.')
-        C.hint('Để đọc được HTTPS (nếu app vẫn MỞ ĐƯỢC qua lớp dịch): patch-apk (menu 12) - patch libflutter.so arm64 trong APK,')
+        C.hint('Script sẽ ép traffic sang Burp và KHÔNG chạy Frida. Dart đọc CA hệ thống (đã bind), nên app không pin cert '
+               'thì vẫn đọc được HTTPS.')
+        C.hint('Nếu Burp báo lỗi TLS (app có pin) và app vẫn MỞ ĐƯỢC qua lớp dịch: patch-apk (menu 12) - patch libflutter.so arm64 trong APK,')
         C.hint('hoặc xin bản APK có lib x86_64 (universal), hoặc dùng máy Android thật arm64.')
         return
     if prof.get('Translated'):
@@ -238,7 +238,7 @@ def show_warnings(prof):
         if prof.get('HookMode') == 'none':
             C.info('App này đang đặt ở chế độ không Frida: chỉ DNAT + CA hệ thống.')
             if prof.get('Framework') == 'Flutter':
-                C.warn('Flutter không dùng CA hệ thống: chế độ này không giải mã được HTTPS của app.')
+                C.info('Flutter: chế độ này đọc được HTTPS nếu app không pin cert (Dart đọc CA hệ thống đã bind).')
     fw = prof.get('Framework', '')
     if fw.startswith('Xamarin'):
         C.warn('Xamarin/.NET dùng TLS riêng (Mono/BoringSSL). Script unpinning Java có thể chưa đủ.')

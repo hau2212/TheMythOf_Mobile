@@ -221,8 +221,8 @@ $script:StageDefs['burp'] = [pscustomobject]@{
 # ==================================================================== 5. CERT
 $script:StageDefs['cert'] = [pscustomobject]@{
     Id = 'cert'; Title = '5. CA Burp trong system store'; Critical = $false; RetryRunsFix = $false
-    Why = @('App Java/Kotlin chỉ tin CA hệ thống. Android 14+ đọc CA từ /apex/com.android.conscrypt/cacerts.',
-        'Script inject tạm bằng tmpfs (cách của HTTP Toolkit). Mất sau reboot -> resume tự làm lại.')
+    Why = @('App Java/Kotlin tin CA hệ thống (Android 14+ đọc /apex/com.android.conscrypt/cacerts). Flutter/Dart trên Android cũng đọc CA từ /system/etc/security/cacerts.',
+        'Script bind CA Burp vào CẢ HAI chỗ, trong namespace của zygote và mọi app (không remount). Mất sau reboot -> resume tự làm lại.')
     Check = {
         $c = Get-CertCached
         if (-not $c) { return New-Result $false 'Chưa có CA của Burp' 'Hoàn thành giai đoạn 4 (Burp) trước' }
@@ -351,7 +351,7 @@ $script:StageDefs['frida'] = [pscustomobject]@{
         if ((-not $s.Running -or -not $s.Version) -and $script:App -and $script:App.Translated) {
             Warn "frida-server bản $want không chạy được trên máy ảo này (lớp dịch ARM không chạy binary arm64 từ shell)."
             Hint 'Chuyển app sang chế độ không Frida: chỉ DNAT + CA hệ thống. App Java/Kotlin không pin cert thì vẫn đọc được.'
-            if ($script:App.Framework -eq 'Flutter') { Hint 'App Flutter KHÔNG dùng CA hệ thống (Dart có bộ CA riêng): không Frida thì Burp sẽ báo lỗi TLS. Cách thật: patch APK, máy thật arm64, hoặc APK có lib x86_64.' }
+            if ($script:App.Framework -eq 'Flutter') { Hint 'App Flutter: Dart đọc CA hệ thống đã bind ở giai đoạn cert, nên app không pin cert thì không Frida vẫn đọc được. Burp báo lỗi TLS = app có pin: cần patch APK, máy thật arm64, hoặc APK có lib x86_64.' }
             Set-HookMode $script:App 'none'
         }
     }
@@ -463,7 +463,7 @@ function Show-Diagnosis([string]$HookStatus, $Delta) {
             }
             Warn 'Đang chạy KHÔNG Frida (chỉ DNAT + CA hệ thống).'
             if ($script:App -and $script:App.Framework -eq 'Flutter') {
-                Hint 'App Flutter: Event log báo lỗi TLS là CHẮC CHẮN (Dart không tin CA hệ thống), không phải do pin cert.'
+                Hint 'App Flutter: Dart vẫn đọc CA hệ thống đã bind, nên Event log báo lỗi TLS = app pin cert / tự kiểm tra chứng chỉ (hoặc giai đoạn cert chưa OK).'
             } else {
                 Hint 'Event log báo lỗi TLS = app có pin cert.'
             }
@@ -505,8 +505,8 @@ function Invoke-NoHookRun($Prof) {
     }
     Info 'Mở app KHÔNG dùng Frida: chỉ dựa vào DNAT + CA Burp trong system store.'
     if ($Prof.Framework -eq 'Flutter') {
-        Warn 'App Flutter KHÔNG dùng CA hệ thống (Dart có bộ CA riêng), nên chế độ này chỉ ép được traffic sang Burp,'
-        Hint 'Burp sẽ thấy kết nối nhưng báo lỗi TLS. Để đọc được nội dung: Patch-apk (menu 10), máy thật arm64, hoặc APK có lib x86_64.'
+        Info 'App Flutter: Dart đọc CA từ /system/etc/security/cacerts (đã bind ở giai đoạn cert), nên app không pin cert thì Burp đọc được.'
+        Hint 'Burp báo lỗi TLS ở mọi host của app = app có pin cert: Patch-apk (menu 10), máy thật arm64, hoặc APK có lib x86_64.'
     } else {
         Hint 'App Java/Kotlin đọc CA từ system store, nên cách này đủ khi app không pin cert.'
     }

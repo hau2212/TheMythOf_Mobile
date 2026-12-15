@@ -5,6 +5,7 @@ $script:Help = $null
 $script:Board = @()
 $script:BoardStages = @('host', 'device', 'root', 'burp', 'cert', 'app', 'frida', 'redirect')
 $script:MenuGroups = @(
+    @{ Name = 'CHẠY NHANH (APK + CA + proxy)'; Items = @(@('13', 'run'), @('14', 'run-stop')) },
     @{ Name = 'CHẠY'; Items = @(@('1', 'auto'), @('2', 'resume'), @('6', 'hook')) },
     @{ Name = 'APP'; Items = @(@('5', 'app'), @('10', 'patch-apk'), @('11', 'unpatch-apk'), @('12', 'antidetect'), @('7', 'flutter-scan')) },
     @{ Name = 'KIỂM TRA / HỌC'; Items = @(@('3', 'check'), @('4', 'learn')) },
