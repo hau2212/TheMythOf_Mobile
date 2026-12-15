@@ -148,15 +148,11 @@ function Get-Props {
 }
 
 function Wait-Boot([int]$TimeoutSec = 180) {
-    $end = (Get-Date).AddSeconds($TimeoutSec)
-    while ((Get-Date) -lt $end) {
-        if ((Select-Device -NoPrompt) -eq 'ok') {
-            $b = (AdbQ shell getprop sys.boot_completed) -join ''
-            if ($b.Trim() -eq '1') { return $true }
-        }
-        Start-Sleep -Seconds 3
-    }
-    return $false
+    return (Wait-Until -Message 'Đợi máy ảo khởi động' -TimeoutSec $TimeoutSec -IntervalSec 3 -Check {
+            if ((Select-Device -NoPrompt) -ne 'ok') { $script:WaitNote = 'adb chưa thấy máy'; return $false }
+            $script:WaitNote = 'Android đang khởi động'
+            return (((AdbQ shell getprop sys.boot_completed) -join '').Trim() -eq '1')
+        })
 }
 
 function Get-DeviceInfo {

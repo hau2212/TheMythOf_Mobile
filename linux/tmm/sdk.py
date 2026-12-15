@@ -332,7 +332,7 @@ def sysimg_pkg(api, tag, abi):
 def create_avd(name, api, tag, abi, device):
     pkg = sysimg_pkg(api, tag, abi)
     args = [avdmanager(), 'create', 'avd', '-n', name, '-k', pkg, '-d', device, '--force']
-    out = C.run(args, env=sdk_env(), input_text='no\n', timeout=180,
+    out = C.run(args, env=sdk_env(), input_text='no\n', timeout=180, status_msg='Tạo máy ảo ' + name,
                 display='echo no | avdmanager create avd -n %s -k "%s" -d %s --force' % (name, pkg, device))
     for l in out[-5:]:
         C.say('       ' + l, 'dgray')

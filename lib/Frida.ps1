@@ -61,14 +61,14 @@ function Install-FridaVenv {
     if ($py.Count -gt 1) { $pyArgs = @($py[1..($py.Count - 1)]) }
     if (-not (Test-Path (Get-VenvBin 'python'))) {
         Info 'Tạo môi trường Python riêng cho toolkit (tools\venv) để không đụng Python hệ thống'
-        Invoke-Native -Exe $pyExe -Arguments ($pyArgs + @('-m', 'venv', $script:VenvDir)) -Display "py -m venv tools\venv" | Out-Null
+        Invoke-Native -Exe $pyExe -Arguments ($pyArgs + @('-m', 'venv', $script:VenvDir)) -Display "py -m venv tools\venv" -Status 'Tạo Python venv' | Out-Null
     }
     $vpy = Get-VenvBin 'python'
     if (-not (Test-Path $vpy)) { Bad 'Tạo venv thất bại'; return $false }
-    Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', 'pip') -Display 'tools\venv\Scripts\python -m pip install --upgrade pip' | Out-Null
+    Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', 'pip') -Display 'tools\venv\Scripts\python -m pip install --upgrade pip' -Status 'Cập nhật pip' | Out-Null
     $spec = 'frida'
     if ($script:Cfg.FridaVersion) { $spec = "frida==$($script:Cfg.FridaVersion)" }
-    $out = Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', $spec, 'frida-tools') -Display "tools\venv\Scripts\python -m pip install --upgrade $spec frida-tools"
+    $out = Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', $spec, 'frida-tools') -Display "tools\venv\Scripts\python -m pip install --upgrade $spec frida-tools" -Status 'Tải + cài frida, frida-tools (pip)'
     $out | Select-Object -Last 3 | ForEach-Object { Say "       $_" 'DarkGray' }
     return [bool](Get-FridaClientVersion)
 }
@@ -165,7 +165,7 @@ function Start-FridaServer {
     }
     if ($script:IsWin) { Start-Process -FilePath $script:AdbExe -ArgumentList $a -WindowStyle Hidden | Out-Null }
     else { Start-Process -FilePath $script:AdbExe -ArgumentList $a | Out-Null }
-    Start-Sleep -Seconds 3
+    Wait-Countdown 'Đợi frida-server khởi động' 3
 }
 
 function Test-FridaPs {
@@ -349,8 +349,12 @@ function Watch-HookLog([string]$Log, [string]$Kind) {
         } else {
             if ($t -match 'Certificate unpinning completed') { Ok 'Android: unpinning đã nạp xong'; return 'patched' }
         }
-        Start-Sleep -Seconds 2
+        for ($k = 0; $k -lt 8; $k++) {
+            Write-Status ('Đợi Frida nạp script vào app  còn {0:0}s' -f [Math]::Max(0, ($end - (Get-Date)).TotalSeconds))
+            Start-Sleep -Milliseconds 250
+        }
     }
+    Clear-Status
     Warn 'Hết thời gian chờ mà log chưa có kết quả. Xem trực tiếp cửa sổ frida.'
     return 'timeout'
 }

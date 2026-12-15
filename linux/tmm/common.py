@@ -127,6 +127,8 @@ SILENT = [False]
 
 
 def say(msg='', color='gray'):
+    if _ST['shown']:
+        clear_status()   # xoá dòng trạng thái đang vẽ dở trước khi in dòng mới
     if SILENT[0]:
         log(msg)
         return
@@ -174,8 +176,169 @@ def fmt(args):
     return ' '.join(shlex.quote(str(a)) for a in args)
 
 
-def run(args, display=None, quiet=False, env=None, input_text=None, timeout=None, cwd=None):
-    """Chạy lệnh ngoài, trả về list dòng output (stdout+stderr). Không ném lỗi khi exit code != 0."""
+# ------------------------------------------------------------------ trạng thái đang chạy (tải / chờ / lệnh lâu)
+# Mỗi việc mất hơn vài giây đều hiện 1 dòng trạng thái tự cập nhật: thanh % khi biết tổng (tải, giải nén,
+# sdkmanager), còn không thì vòng quay + thời gian đã chờ. Không phải terminal (output bị chuyển hướng)
+# thì in 1 dòng mỗi 15 giây thay vì vẽ lại dòng.
+_SPIN = '|/-\\'
+_ST = {'i': 0, 'shown': False, 'plain': 0.0}
+WAIT_NOTE = ['']
+
+
+def live_console():
+    return not SILENT[0] and sys.stdout.isatty()
+
+
+def fmt_size(b):
+    b = float(b)
+    for unit, n in (('GB', 1 << 30), ('MB', 1 << 20), ('KB', 1 << 10)):
+        if b >= n:
+            return ('%.2f %s' if unit == 'GB' else '%.1f %s' if unit == 'MB' else '%.0f %s') % (b / n, unit)
+    return '%d B' % b
+
+
+def fmt_elapsed(sec):
+    s = int(max(0, sec))
+    if s >= 3600:
+        return '%d:%02d:%02d' % (s // 3600, s % 3600 // 60, s % 60)
+    return '%02d:%02d' % (s // 60, s % 60)
+
+
+def _bar(pct, width=24):
+    n = int(round(max(0, min(100, pct)) * width / 100))
+    return '[' + '#' * n + '.' * (width - n) + ']'
+
+
+def status(text, pct=None):
+    """Vẽ lại dòng trạng thái. pct=None: không biết tổng, dùng vòng quay."""
+    if pct is not None:
+        head = '%s %3d%%' % (_bar(pct), int(pct))
+    else:
+        _ST['i'] = (_ST['i'] + 1) % 4
+        head = '[ %s ]' % _SPIN[_ST['i']]
+    line = '  %s %s' % (head, text)
+    if live_console():
+        w = max(40, shutil.get_terminal_size((100, 20)).columns - 1)
+        line = line[:w].ljust(w)
+        sys.stdout.write('\r' + ('\033[0;36m%s\033[0m' % line if _USE_COLOR else line))
+        sys.stdout.flush()
+        _ST['shown'] = True
+    elif not SILENT[0] and time.time() - _ST['plain'] >= 15:
+        print(line, flush=True)
+        _ST['plain'] = time.time()
+
+
+def clear_status():
+    if _ST['shown'] and live_console():
+        w = max(40, shutil.get_terminal_size((100, 20)).columns - 1)
+        sys.stdout.write('\r' + ' ' * w + '\r')
+        sys.stdout.flush()
+    _ST['shown'] = False
+    _ST['plain'] = 0.0
+
+
+def wait_until(message, check, timeout=180, interval=3):
+    """Gọi check() mỗi interval giây tới khi trả True; vòng quay cập nhật 4 lần/giây.
+    Trong check() có thể đặt WAIT_NOTE[0] = '...' để ghi rõ đang chờ gì."""
+    WAIT_NOTE[0] = ''
+    start = time.time()
+    nxt = start
+    done = False
+    while True:
+        now = time.time()
+        if now >= nxt:
+            if check():
+                done = True
+                break
+            nxt = time.time() + interval
+        el = time.time() - start
+        if el >= timeout:
+            break
+        note = ' - ' + WAIT_NOTE[0] if WAIT_NOTE[0] else ''
+        status('%s%s  %s / tối đa %s' % (message, note, fmt_elapsed(el), fmt_elapsed(timeout)))
+        time.sleep(0.25)
+    clear_status()
+    log('     (%s: %s sau %s)' % (message, 'xong' if done else 'hết giờ', fmt_elapsed(time.time() - start)))
+    return done
+
+
+def countdown(message, sec):
+    end = time.time() + sec
+    while time.time() < end:
+        left = end - time.time()
+        status('%s  còn %ds' % (message, int(left + 0.99)), (1 - left / sec) * 100)
+        time.sleep(0.25)
+    clear_status()
+
+
+def run_status(args, message, display=None, env=None, input_text=None, timeout=3600, cwd=None, pct_rx=None):
+    """Như run() nhưng hiện dòng trạng thái trong lúc lệnh chạy. pct_rx: regex bắt % (nhóm 1) và tên việc
+    (nhóm 2, tuỳ chọn) từ output, vd thanh tiến độ của sdkmanager."""
+    import re as _re
+    import threading
+    args = [str(a) for a in args]
+    show_cmd(display or fmt([os.path.basename(args[0])] + args[1:]))
+    full_env = None
+    if env:
+        full_env = dict(os.environ)
+        full_env.update(env)
+    buf = []
+    try:
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                             env=full_env, cwd=cwd)
+    except FileNotFoundError:
+        LAST_EXIT[0] = 127
+        return ['không tìm thấy chương trình: %s' % args[0]]
+
+    def pump():
+        if input_text is not None:
+            try:
+                p.stdin.write(input_text.encode())
+                p.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        while True:
+            chunk = p.stdout.read1(4096) if hasattr(p.stdout, 'read1') else p.stdout.read(4096)
+            if not chunk:
+                break
+            buf.append(chunk)
+    t = threading.Thread(target=pump, daemon=True)
+    t.start()
+    start = time.time()
+    rx = _re.compile(pct_rx) if pct_rx else None
+    pct, what = None, ''
+    while p.poll() is None:
+        el = time.time() - start
+        if el > timeout:
+            p.kill()
+            break
+        if rx:
+            tail = b''.join(buf[-8:]).decode('utf-8', 'replace')
+            ms = list(rx.finditer(tail))
+            if ms:
+                pct = float(ms[-1].group(1))
+                if ms[-1].lastindex and ms[-1].lastindex >= 2:
+                    what = ms[-1].group(2).strip()
+        status('%s  %s%s' % (message, fmt_elapsed(el), '  (%s)' % what if what else ''), pct)
+        time.sleep(0.3)
+    p.wait()
+    t.join(5)
+    clear_status()
+    LAST_EXIT[0] = p.returncode if p.returncode is not None else 124
+    out = [l for l in _re.split(r'[\r\n]+', b''.join(buf).decode('utf-8', 'replace')) if l]
+    log('     (%s: xong sau %s, exit %s)' % (message, fmt_elapsed(time.time() - start), LAST_EXIT[0]))
+    if out:
+        log('\n'.join(out[-200:]))
+    return out
+
+
+def run(args, display=None, quiet=False, env=None, input_text=None, timeout=None, cwd=None, status_msg=None):
+    """Chạy lệnh ngoài, trả về list dòng output (stdout+stderr). Không ném lỗi khi exit code != 0.
+    status_msg: hiện dòng trạng thái (vòng quay + thời gian) trong lúc chờ lệnh chạy."""
+    if status_msg and not quiet:
+        return run_status(args, status_msg, display=display, env=env, input_text=input_text,
+                          timeout=timeout or 3600, cwd=cwd)
     args = [str(a) for a in args]
     if display is None:
         display = fmt([os.path.basename(args[0])] + args[1:])
@@ -342,27 +505,35 @@ def download(url, out_file, quiet=False):
         show_cmd('curl -L -o %s %s' % (shlex.quote(os.path.relpath(out_file, ROOT)), url))
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     tmp = out_file + '.part'
+    name = os.path.basename(out_file)
+    start = time.time()
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'TheMythOf_Mobile'})
         with urllib.request.urlopen(req, timeout=60) as r, open(tmp, 'wb') as f:
             total = int(r.headers.get('Content-Length') or 0)
-            done, last = 0, -10
+            done, last = 0, 0.0
             while True:
-                chunk = r.read(1 << 16)
+                chunk = r.read(1 << 18)
                 if not chunk:
                     break
                 f.write(chunk)
                 done += len(chunk)
-                if total and not quiet and sys.stdout.isatty():
-                    pct = done * 100 // total
-                    if pct >= last + 10:
-                        last = pct
-                        print('\r       %3d%%  %d/%d MB' % (pct, done >> 20, total >> 20), end='', flush=True)
-        if total and not quiet and sys.stdout.isatty():
-            print()
+                now = time.time()
+                if not quiet and now - last >= 0.2:
+                    last = now
+                    spd = done / max(0.1, now - start)
+                    if total:
+                        status('Tải %s  %s / %s  %s/s  còn ~%s' % (name, fmt_size(done), fmt_size(total), fmt_size(spd),
+                                                                  fmt_elapsed((total - done) / max(1, spd))), done * 100.0 / total)
+                    else:
+                        status('Tải %s  %s  %s/s' % (name, fmt_size(done), fmt_size(spd)))
+        clear_status()
         os.replace(tmp, out_file)
+        if not quiet:
+            ok('Đã tải %s (%s, %s)' % (name, fmt_size(done), fmt_elapsed(time.time() - start)))
         return True
     except Exception as e:  # noqa: BLE001
+        clear_status()
         bad('Tải thất bại: %s (%s)' % (url, e))
         try:
             os.remove(tmp)
@@ -392,7 +563,12 @@ def unzip(zip_path, dest, strip_top=False):
             tops = {n.split('/', 1)[0] for n in names if n}
             if len(tops) == 1:
                 top = tops.pop() + '/'
-        for zi in z.infolist():
+        infos = z.infolist()
+        last = 0.0
+        for i, zi in enumerate(infos, 1):
+            if time.time() - last >= 0.2:
+                last = time.time()
+                status('Giải nén %s  %d / %d file' % (os.path.basename(zip_path), i, len(infos)), i * 100.0 / max(1, len(infos)))
             name = zi.filename[len(top):] if top and zi.filename.startswith(top) else zi.filename
             if not name or name.startswith('/') or '..' in name.split('/'):
                 continue
@@ -406,6 +582,7 @@ def unzip(zip_path, dest, strip_top=False):
             mode = (zi.external_attr >> 16) & 0o777
             if mode:
                 os.chmod(target, mode)
+    clear_status()
 
 
 def zip_entries(path):

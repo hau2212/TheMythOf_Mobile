@@ -740,14 +740,19 @@ class _Redirect:
 def wait_traffic(before):
     sec = int(C.CFG['TrafficWaitSec'])
     C.info('Thao tác trong app (đăng nhập, kéo để tải lại...) để app gửi request. Đang theo dõi bộ đếm DNAT (%d s)...' % sec)
-    end = time.time() + sec
     b = before or 0
-    while time.time() < end:
+    got = [0]
+
+    def check():
         n = R.dnat_packets()
         if n and n > b:
-            C.ok('DNAT: +%d gói đã bị ép sang Burp' % (n - b))
-            return n - b
-        time.sleep(3)
+            got[0] = n - b
+            return True
+        C.WAIT_NOTE[0] = 'chưa có gói mới'
+        return False
+    if C.wait_until('Đang theo dõi bộ đếm DNAT (dùng app đi)', check, sec, 3):
+        C.ok('DNAT: +%d gói đã bị ép sang Burp' % got[0])
+        return got[0]
     return 0
 
 

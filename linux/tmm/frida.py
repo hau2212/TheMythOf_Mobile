@@ -48,15 +48,16 @@ def venv_pkg():
 def install_venv():
     if not os.path.exists(venv_bin('python')):
         C.info('Tạo môi trường Python riêng cho toolkit (tools/venv-linux) để không đụng Python hệ thống')
-        C.run([sys.executable, '-m', 'venv', VENV], display='python3 -m venv tools/venv-linux', timeout=300)
+        C.run([sys.executable, '-m', 'venv', VENV], display='python3 -m venv tools/venv-linux', timeout=300, status_msg='Tạo Python venv')
     if not os.path.exists(venv_bin('python')):
         C.bad('Tạo venv thất bại')
         return False
     C.run([venv_bin('python'), '-m', 'pip', 'install', '--upgrade', 'pip'],
-          display='tools/venv-linux/bin/python -m pip install --upgrade pip', timeout=600)
+          display='tools/venv-linux/bin/python -m pip install --upgrade pip', timeout=600, status_msg='Cập nhật pip')
     spec = 'frida==%s' % C.CFG['FridaVersion'] if C.CFG.get('FridaVersion') else 'frida'
     out = C.run([venv_bin('python'), '-m', 'pip', 'install', '--upgrade', spec, 'frida-tools'],
-                display='tools/venv-linux/bin/python -m pip install --upgrade %s frida-tools' % spec, timeout=1200)
+                display='tools/venv-linux/bin/python -m pip install --upgrade %s frida-tools' % spec, timeout=1200,
+                status_msg='Tải + cài frida, frida-tools (pip)')
     for l in out[-3:]:
         C.say('       ' + l, 'dgray')
     return bool(client_version())
@@ -143,7 +144,7 @@ def start_server():
         C.show_cmd('adb shell /data/local/tmp/frida-server -D &   (chạy nền)')
     subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                      start_new_session=True)
-    time.sleep(3)
+    C.countdown('Đợi frida-server khởi động', 3)
 
 
 def frida_ps_ok():
@@ -378,6 +379,9 @@ def watch_log(log, kind):
         elif 'Certificate unpinning completed' in t:
             C.ok('Android: unpinning đã nạp xong')
             return 'patched'
-        time.sleep(2)
+        for _ in range(8):
+            C.status('Đợi Frida nạp script vào app  còn %ds' % max(0, int(end - time.time())))
+            time.sleep(0.25)
+    C.clear_status()
     C.warn('Hết thời gian chờ mà log chưa có kết quả. Xem trực tiếp log frida.')
     return 'timeout'

@@ -41,26 +41,17 @@ function Get-SdkTool([string]$Sdk, [string]$Name) {
 }
 
 # Chạy sdkmanager / avdmanager, có thể bơm sẵn câu trả lời (y cho điều khoản, no cho custom hardware profile).
-function Invoke-SdkTool([string]$Tool, [string[]]$Arguments, [string]$Answer = '', [string]$JavaHome) {
+function Invoke-SdkTool([string]$Tool, [string[]]$Arguments, [string]$Answer = '', [string]$JavaHome, [string]$Message = '') {
     $old = $env:JAVA_HOME
     if ($JavaHome) { $env:JAVA_HOME = $JavaHome }
-    # tên gói SDK có dấu ; (cmd và bash đều coi là ký tự đặc biệt) nên luôn đặt trong nháy
-    $winText = ($Arguments | ForEach-Object { if ($_ -match '[\s";,=&|<>^]') { '"' + $_ + '"' } else { $_ } }) -join ' '
-    $shText = ($Arguments | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
-    Show-Cmd "$(Split-Path -Leaf $Tool) $winText"
+    # Tên gói SDK có dấu ; nên luôn đặt trong nháy (ConvertTo-ArgString). sdkmanager in "[===   ] 45% Downloading x.zip":
+    # bắt % đó để vẽ thanh tiến độ; avdmanager không in % thì hiện vòng quay + thời gian đã chạy.
+    if (-not $Message) { $Message = Split-Path -Leaf $Tool }
+    $disp = (Split-Path -Leaf $Tool) + ' ' + (ConvertTo-ArgString $Arguments)
     try {
-        if ($script:IsWin) {
-            $feed = ''
-            if ($Answer) { $feed = "(for /l %i in (1,1,60) do @echo $Answer) | " }
-            $out = & cmd.exe /d /c "$feed`"$Tool`" $winText 2>&1"
-        } else {
-            $feed = ''
-            if ($Answer) { $feed = "yes $Answer 2>/dev/null | " }
-            $out = & bash -c "$feed'$Tool' $shText 2>&1"
-        }
-        $script:LastExit = $LASTEXITCODE
+        $out = Invoke-NativeStatus -Exe $Tool -Arguments $Arguments -Display $disp -Message $Message -Answer $Answer -PctRegex '(\d{1,3})%\s*([A-Za-z][^\r\n\[]*)'
     } finally { $env:JAVA_HOME = $old }
-    return @($out | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^\s*\[=*\s*\]|Unzipping|Downloading' })
+    return @($out | Where-Object { $_ -notmatch '^\s*\[=*\s*\]|Unzipping|Downloading' })
 }
 
 function Install-CmdlineTools([string]$Sdk) {
@@ -94,8 +85,8 @@ function Install-QuickSdk([string]$Sdk, [string]$JavaHome) {
     $sm = Get-SdkTool $Sdk 'sdkmanager'
     Info "Cần tải: $($miss -join ', ') (image Android 16 khoảng 1,5 GB, lần đầu mất vài phút)."
     if (-not (Confirm-Yes 'Đồng ý điều khoản Android SDK của Google (sdkmanager --licenses) và tải về?')) { return $false }
-    [void](Invoke-SdkTool $sm @("--sdk_root=$Sdk", '--licenses') 'y' $JavaHome)
-    $out = Invoke-SdkTool $sm (@("--sdk_root=$Sdk", '--install') + $miss) 'y' $JavaHome
+    [void](Invoke-SdkTool $sm @("--sdk_root=$Sdk", '--licenses') 'y' $JavaHome 'Ghi nhận điều khoản Android SDK')
+    $out = Invoke-SdkTool $sm (@("--sdk_root=$Sdk", '--install') + $miss) 'y' $JavaHome ("Tải + cài $($miss.Count) gói SDK")
     foreach ($l in ($out | Select-Object -Last 6)) { Say "     $l" 'DarkGray' }
     $still = @($miss | Where-Object { -not (Test-SdkPackage $Sdk $_) })
     if ($still.Count) { Bad "sdkmanager chưa cài được: $($still -join ', ')"; return $false }
@@ -113,7 +104,7 @@ function New-QuickAvd([string]$Sdk, [string]$JavaHome) {
     if (-not (Install-CmdlineTools $Sdk)) { return $false }
     $am = Get-SdkTool $Sdk 'avdmanager'
     Info "Tạo máy ảo $($script:QuickAvd): Pixel 6, Android 16 Google APIs x86_64 (có lớp dịch ARM)"
-    $out = Invoke-SdkTool $am @('create', 'avd', '-n', $script:QuickAvd, '-k', $script:QuickImage, '-d', 'pixel_6', '--force') 'no' $JavaHome
+    $out = Invoke-SdkTool $am @('create', 'avd', '-n', $script:QuickAvd, '-k', $script:QuickImage, '-d', 'pixel_6', '--force') 'no' $JavaHome 'Tạo máy ảo'
     if (-not (Test-Path $cfg)) {
         foreach ($l in ($out | Select-Object -Last 6)) { Say "     $l" 'DarkGray' }
         Bad 'avdmanager không tạo được máy ảo'
@@ -224,7 +215,8 @@ function Install-QuickApp($Info) {
     if ($Info.install_abi) { $args2 += @('--abi', $Info.install_abi) }
     $names = ($files | ForEach-Object { Split-Path -Leaf $_ }) -join ' '
     for ($try = 0; $try -lt 2; $try++) {
-        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + $args2 + $files) -Display ("adb " + ($args2 -join ' ') + " $names")
+        $sz = 0; foreach ($f in $files) { $sz += (Get-Item $f).Length }
+        $out = Invoke-NativeStatus -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + $args2 + $files) -Display ("adb " + ($args2 -join ' ') + " $names") -Message ("Cài app ({0})" -f (Format-Size $sz))
         $txt = $out -join ' '
         if ($txt -match 'Success') { return $true }
         if ($try -eq 0 -and $txt -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match' -and $Info.package) {
@@ -253,7 +245,7 @@ function Start-QuickFrida {
     $hid = Get-HiddenStyle
     Show-Cmd "adb shell `"chmod 755 /data/local/tmp/$name; /data/local/tmp/$name -l 127.0.0.1:$p -D`"   (tên ngẫu nhiên, cổng ${p}: app hay dò tên frida-server và cổng 27042)"
     Start-Process -FilePath $script:AdbExe -ArgumentList (@(Get-AdbBase) + @('shell', "chmod 755 /data/local/tmp/$name; /data/local/tmp/$name -l 127.0.0.1:$p -D")) @hid | Out-Null
-    Start-Sleep -Seconds 2
+    [void](Wait-Until -Message 'Đợi frida-server chạy' -TimeoutSec 15 -IntervalSec 1 -Check { [bool](((AdbQ shell pidof $name) -join '').Trim()) })
     Adb forward "tcp:$p" "tcp:$p" | Out-Null
     Ok "frida-server $ver ($arch) trên máy ảo 127.0.0.1:$p (đã forward)"
     return $true
@@ -315,9 +307,9 @@ function Invoke-QuickRun {
     # 2. đọc APK trước các bước tải nặng: APK hỏng / chỉ 32-bit thì dừng sớm
     Title 'Bước 2/7 - Đọc APK'
     $ex = Join-Path (Get-QuickDir) 'apk'
-    $out = Invoke-Native -Exe (Get-VenvBin 'python') -Arguments @('-I', (Join-Path (Join-Path $script:TMM 'helpers') 'apk_info.py'), $apkFull, $ex) -Display "python helpers\apk_info.py `"$(Split-Path -Leaf $apkFull)`" work\quick\apk"
+    $out = Invoke-NativeStatus -Exe (Get-VenvBin 'python') -Arguments @('-I', (Join-Path (Join-Path $script:TMM 'helpers') 'apk_info.py'), $apkFull, $ex) -Display "python helpers\apk_info.py `"$(Split-Path -Leaf $apkFull)`" work\quick\apk" -Message 'Giải nén + đọc APK'
     $info = $null
-    try { $info = (($out | Select-Object -Last 1) | ConvertFrom-Json) } catch { }
+    try { $info = (($out | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1) | ConvertFrom-Json) } catch { }
     if (-not $info) { Bad "apk_info.py lỗi: $($out -join ' ')"; return $false }
     if ($info.error) { Bad $info.error; return $false }
     Ok "$($info.package) $($info.version_name) ($($info.version_code)) | lib: $(@($info.abis) -join ', ') | Flutter: $($info.flutter)"
@@ -355,15 +347,16 @@ function Invoke-QuickRun {
     $eerr = Join-Path $script:LogDir 'quick-emulator.err.log'
     $emuProc = Start-Process -FilePath (Find-Emulator) -ArgumentList $emuArgs -RedirectStandardOutput $elog -RedirectStandardError $eerr -PassThru
     Set-StateValue 'QuickSerial' $script:Serial
-    Info "Đợi $($script:Serial) khởi động (lần đầu 1-3 phút)..."
-    $ok = $false
-    for ($i = 0; $i -lt 120; $i++) {
-        if ($emuProc.HasExited) { Bad 'Emulator đã tắt khi đang khởi động.'; Get-Content $elog -Tail 15 -ErrorAction SilentlyContinue | ForEach-Object { Say "     $_" 'DarkGray' }; return $false }
-        $b = ((AdbQ shell getprop sys.boot_completed) -join '').Trim()
-        if ($b -eq '1') { $ok = $true; break }
-        Start-Sleep -Seconds 3
+    Info 'Lần đầu (hoặc -Fresh) mất 1-3 phút, các lần sau nhanh hơn.'
+    $script:QuickEmuDied = $false
+    $ok = Wait-Until -Message "Đợi $($script:Serial) khởi động" -TimeoutSec 360 -IntervalSec 3 -Check {
+        if ($emuProc.HasExited) { $script:QuickEmuDied = $true; return $true }
+        if (((AdbQ get-state) -join '').Trim() -ne 'device') { $script:WaitNote = 'emulator đang mở, adb chưa thấy máy'; return $false }
+        $script:WaitNote = 'Android đang khởi động'
+        return (((AdbQ shell getprop sys.boot_completed) -join '').Trim() -eq '1')
     }
-    if (-not $ok) { Bad 'Máy ảo khởi động quá lâu (6 phút).'; return $false }
+    if ($script:QuickEmuDied) { Bad 'Emulator đã tắt khi đang khởi động.'; Get-Content $elog, $eerr -Tail 15 -ErrorAction SilentlyContinue | ForEach-Object { Say "     $_" 'DarkGray' }; return $false }
+    if (-not $ok) { Bad 'Máy ảo khởi động quá lâu (6 phút). Xem logs\quick-emulator.log'; return $false }
     $rel = ((AdbQ shell getprop ro.build.version.release) -join '').Trim()
     $abil = ((AdbQ shell getprop ro.product.cpu.abilist) -join '').Trim()
     Ok "Đã khởi động: Android $rel | abilist $abil"
@@ -373,7 +366,7 @@ function Invoke-QuickRun {
     Adb root | Out-Null
     Start-Sleep -Seconds 2
     Adb wait-for-device | Out-Null
-    for ($i = 0; $i -lt 20; $i++) { if ((((AdbQ shell id) -join '')) -match 'uid=0') { break }; Start-Sleep -Seconds 1 }
+    [void](Wait-Until -Message 'Đợi adbd chạy lại bằng root' -TimeoutSec 30 -IntervalSec 1 -Check { (((AdbQ shell id) -join '')) -match 'uid=0' })
     if (-not (Install-QuickCa $cert)) { return $false }
     Adb shell setenforce 0 | Out-Null
     Info 'Tắt SELinux enforcing (setenforce 0) cho máy ảo lab: frida-server và bind-mount chạy ổn định hơn.'
@@ -398,7 +391,7 @@ function Invoke-QuickRun {
         Adb shell monkey -p $pkg -c android.intent.category.LAUNCHER 1 | Out-Null
         Ok "Đã mở $pkg"
     }
-    Start-Sleep -Seconds 8
+    Wait-Countdown "Đợi $pkg mở xong (app tự tắt trong lúc này = crash)" 8
     $appPid = ((AdbQ shell pidof $pkg) -join '').Trim()
     if ($appPid) { Ok "App đang chạy (pid $appPid)." }
     else {

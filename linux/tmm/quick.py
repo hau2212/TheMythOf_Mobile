@@ -199,7 +199,8 @@ def install_app(info):
     if info.get('install_abi'):
         args += ['--abi', info['install_abi']]
     for attempt in range(2):
-        out = D.adb(*(args + files), timeout=600)
+        size = sum(os.path.getsize(f) for f in files)
+        out = D.adb(*(args + files), timeout=600, status='Cài app (%s)' % C.fmt_size(size))
         txt = ' '.join(out)
         if 'Success' in txt:
             return True
@@ -232,7 +233,7 @@ def start_frida():
     C.show_cmd('adb shell "%s"   (tên ngẫu nhiên, cổng %d: app hay dò tên frida-server và cổng 27042)' % (cmd, FRIDA_PORT))
     subprocess.Popen(D._base() + ['shell', cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      stdin=subprocess.DEVNULL, start_new_session=True)
-    time.sleep(2)
+    C.wait_until('Đợi frida-server chạy', lambda: bool(''.join(D.adbq('shell', 'pidof', name)).strip()), 15, 1)
     D.adb('forward', 'tcp:%d' % FRIDA_PORT, 'tcp:%d' % FRIDA_PORT)
     C.ok('frida-server %s (%s) trên máy ảo 127.0.0.1:%d (đã forward)' % (ver, arch, FRIDA_PORT))
     return True
@@ -334,10 +335,11 @@ def run(apk=None, ca=None, proxy=None, scripts=(), fresh=False, gpu=None, headle
     C.title('Bước 2/7 - Đọc APK')
     ex = os.path.join(quick_dir(), 'apk')
     out = C.run([sys.executable, '-I', os.path.join(HELPERS, 'apk_info.py'), apk, ex],
-                display='python3 helpers/apk_info.py "%s" work/quick/apk' % os.path.basename(apk), timeout=300)
+                display='python3 helpers/apk_info.py "%s" work/quick/apk' % os.path.basename(apk), timeout=300,
+                status_msg='Giải nén + đọc APK')
     info = None
     try:
-        info = json.loads(out[-1])
+        info = json.loads([l for l in out if l.lstrip().startswith('{')][-1])
     except (IndexError, ValueError):
         pass
     if not info:
@@ -387,20 +389,24 @@ def run(apk=None, ca=None, proxy=None, scripts=(), fresh=False, gpu=None, headle
         ep = subprocess.Popen([K.emulator_bin()] + eargs, stdout=lf, stderr=subprocess.STDOUT,
                               stdin=subprocess.DEVNULL, env=env, start_new_session=True)
     C.sset('QuickSerial', D.S['serial'])
-    C.info('Đợi %s khởi động (lần đầu 1-3 phút)...' % D.S['serial'])
-    booted = False
-    for _ in range(120):
+    C.info('Lần đầu (hoặc --fresh) mất 1-3 phút, các lần sau nhanh hơn.')
+
+    def boot_check():
         if ep.poll() is not None:
-            C.bad('Emulator đã tắt khi đang khởi động. Cuối logs/quick-emulator.log:')
-            for l in open(elog, encoding='utf-8', errors='replace').read().splitlines()[-15:]:
-                C.say('     ' + l, 'dgray')
+            return True
+        if ''.join(D.adbq('get-state', timeout=10)).strip() != 'device':
+            C.WAIT_NOTE[0] = 'emulator đang mở, adb chưa thấy máy'
             return False
-        if ''.join(D.adbq('shell', 'getprop', 'sys.boot_completed', timeout=10)).strip() == '1':
-            booted = True
-            break
-        time.sleep(3)
+        C.WAIT_NOTE[0] = 'Android đang khởi động'
+        return ''.join(D.adbq('shell', 'getprop', 'sys.boot_completed', timeout=10)).strip() == '1'
+    booted = C.wait_until('Đợi %s khởi động' % D.S['serial'], boot_check, 360, 3)
+    if ep.poll() is not None:
+        C.bad('Emulator đã tắt khi đang khởi động. Cuối logs/quick-emulator.log:')
+        for l in open(elog, encoding='utf-8', errors='replace').read().splitlines()[-15:]:
+            C.say('     ' + l, 'dgray')
+        return False
     if not booted:
-        C.bad('Máy ảo khởi động quá lâu (6 phút).')
+        C.bad('Máy ảo khởi động quá lâu (6 phút). Xem logs/quick-emulator.log')
         return False
     rel = ''.join(D.adbq('shell', 'getprop', 'ro.build.version.release')).strip()
     abil = ''.join(D.adbq('shell', 'getprop', 'ro.product.cpu.abilist')).strip()
@@ -410,10 +416,7 @@ def run(apk=None, ca=None, proxy=None, scripts=(), fresh=False, gpu=None, headle
     D.adb('root')
     time.sleep(2)
     D.adb('wait-for-device')
-    for _ in range(20):
-        if 'uid=0' in ''.join(D.adbq('shell', 'id')):
-            break
-        time.sleep(1)
+    C.wait_until('Đợi adbd chạy lại bằng root', lambda: 'uid=0' in ''.join(D.adbq('shell', 'id')), 30, 1)
     D.S['root'] = 'adbd'
     if not install_ca(cert):
         return False
@@ -436,7 +439,7 @@ def run(apk=None, ca=None, proxy=None, scripts=(), fresh=False, gpu=None, headle
     else:
         D.adb('shell', 'monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1')
         C.ok('Đã mở ' + pkg)
-    time.sleep(8)
+    C.countdown('Đợi %s mở xong (app tự tắt trong lúc này = crash)' % pkg, 8)
     pid = ''.join(D.adbq('shell', 'pidof', pkg)).strip()
     if pid:
         C.ok('App đang chạy (pid %s).' % pid)

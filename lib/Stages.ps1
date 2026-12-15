@@ -416,14 +416,16 @@ $script:StageDefs['redirect'] = [pscustomobject]@{
 function Wait-Traffic($Before) {
     $sec = [int]$script:Cfg.TrafficWaitSec
     Info "Thao tác trong app (đăng nhập, kéo để tải lại...) để app gửi request. Đang theo dõi bộ đếm DNAT ($sec s)..."
-    $end = (Get-Date).AddSeconds($sec)
     $b = 0
     if ($Before) { $b = [int64]$Before }
-    while ((Get-Date) -lt $end) {
+    $script:TrafficDelta = 0
+    $got = Wait-Until -Message 'Đang theo dõi bộ đếm DNAT (dùng app đi)' -TimeoutSec $sec -IntervalSec 3 -Check {
         $n = Get-DnatPackets
-        if ($n -and $n -gt $b) { Ok "DNAT: +$($n - $b) gói đã bị ép sang Burp"; return ($n - $b) }
-        Start-Sleep -Seconds 3
+        if ($n -and $n -gt $b) { $script:TrafficDelta = $n - $b; return $true }
+        $script:WaitNote = 'chưa có gói mới'
+        return $false
     }
+    if ($got) { Ok "DNAT: +$($script:TrafficDelta) gói đã bị ép sang Burp"; return $script:TrafficDelta }
     return 0
 }
 

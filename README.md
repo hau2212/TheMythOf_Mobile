@@ -127,6 +127,20 @@ Chỉ có những việc sau là bạn phải làm tay, và script sẽ dừng l
 Tuỳ chọn: -Package <id>  -Serial <emulator-5554>  -Yes  -NonInteractive
 ```
 
+**Trạng thái khi đang chờ:** việc nào lâu hơn vài giây cũng có một dòng tự cập nhật, để biết script vẫn đang chạy:
+
+```
+  [#########...............]  38% Tải frida-server-17.6.2-android-x86_64.xz  4.1 MB / 10.8 MB  2.3 MB/s  còn ~00:03
+  [##############..........]  60% Tải + cài 1 gói SDK  01:12  (Downloading x86_64-36_r07.zip)
+  [ / ] Đợi emulator-5584 khởi động - Android đang khởi động  00:42 / tối đa 06:00
+  [ | ] Cài app (182.4 MB)  00:09
+```
+
+Có thanh `%` khi biết tổng (tải file, giải nén, sdkmanager, đếm ngược), còn lại là vòng quay + thời gian đã chờ.
+Output chuyển sang file (không phải cửa sổ console) thì in một dòng mỗi 15 giây. Viết thêm bước mới: dùng
+`Get-Download` / `Wait-Until` / `Wait-Countdown` / `Invoke-Native -Status` (Windows) hoặc
+`C.download` / `C.wait_until` / `C.countdown` / `C.run(status_msg=...)` (Linux) thay cho `Start-Sleep` / `time.sleep`.
+
 Mỗi lần chạy sẽ ghi:
 - `logs\session-*.log`: toàn bộ lệnh và output.
 - `logs\report-*.md`: bảng kết quả từng giai đoạn kèm **danh sách lệnh đã chạy ở giai đoạn đó**, để bạn tự làm lại bằng tay.

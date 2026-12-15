@@ -68,7 +68,8 @@ def pull_apks(pkg):
         local = os.path.join(d, os.path.basename(remote))
         size = ''.join(D.adbq('shell', 'stat', '-c', '%s', remote)).strip()
         if not (os.path.exists(local) and str(os.path.getsize(local)) == size):
-            D.adb('pull', remote, local, timeout=600)
+            D.adb('pull', remote, local, timeout=600, status='Kéo %s về máy tính (%s)' % (
+                os.path.basename(local), C.fmt_size(int(size) if size.isdigit() else 0)))
         if os.path.exists(local):
             files.append(local)
     return files
@@ -148,9 +149,9 @@ def repair_abi(prof):
         C.bad('Không có file APK để cài lại')
         return False
     if len(keep) == 1:
-        out = D.adb('install', '-r', '--abi', abi, keep[0], timeout=600)
+        out = D.adb('install', '-r', '--abi', abi, keep[0], timeout=600, status='Cài lại app')
     else:
-        out = D.adb('install-multiple', '-r', '--abi', abi, *keep, timeout=900)
+        out = D.adb('install-multiple', '-r', '--abi', abi, *keep, timeout=900, status='Cài lại app')
     return 'Success' in ' '.join(out)
 
 
@@ -252,7 +253,7 @@ def show_warnings(prof):
 def install_file(path):
     ext = os.path.splitext(path)[1].lower()
     if ext == '.apk':
-        return 'Success' in ' '.join(D.adb('install', '-r', '-g', path, timeout=600))
+        return 'Success' in ' '.join(D.adb('install', '-r', '-g', path, timeout=600, status='Cài app'))
     if ext in ('.apks', '.xapk', '.zip'):
         tmp = os.path.join(C.WORK, 'split-' + os.path.splitext(os.path.basename(path))[0])
         if os.path.exists(tmp):
@@ -272,7 +273,7 @@ def install_file(path):
             return False
         if obb:
             C.warn('Gói có file OBB: script không tự chép OBB.')
-        return 'Success' in ' '.join(D.adb('install-multiple', '-r', '-g', *apks, timeout=900))
+        return 'Success' in ' '.join(D.adb('install-multiple', '-r', '-g', *apks, timeout=900, status='Cài app'))
     C.bad('Không hỗ trợ định dạng %s (.apkm bị mã hoá: dùng APKMirror Installer trên máy ảo)' % ext)
     return False
 
@@ -351,7 +352,7 @@ def test_launch(pkg, wait=8):
     D.adb('shell', 'am', 'force-stop', pkg)
     D.adb('logcat', '-c')
     D.adb('shell', 'monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1')
-    time.sleep(wait)
+    C.countdown('Đợi %s mở (tự tắt trong lúc này = crash)' % pkg, wait)
     pid = ' '.join(D.adbq('shell', 'pidof', pkg)).strip()
     if pid:
         return {'running': True, 'kind': 'running', 'lines': [], 'pid': pid}

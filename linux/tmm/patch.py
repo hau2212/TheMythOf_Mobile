@@ -111,9 +111,9 @@ def list_apks(d):
 def install_set(apks, abi, replace=False):
     flags = ['-r', '-g'] if replace else ['-g']
     if len(apks) == 1:
-        out = D.adb('install', *flags, '--abi', abi, apks[0], timeout=600)
+        out = D.adb('install', *flags, '--abi', abi, apks[0], timeout=600, status='Cài app')
     else:
-        out = D.adb('install-multiple', *flags, '--abi', abi, *apks, timeout=900)
+        out = D.adb('install-multiple', *flags, '--abi', abi, *apks, timeout=900, status='Cài app')
     txt = ' '.join(out)
     if 'Success' not in txt:
         m = re.search(r'(INSTALL_[A-Z_]+[^\]]*)', txt)
@@ -204,7 +204,8 @@ def patch_app(prof):
     args += list_apks(orig)
     out = C.run(args, display='python3 helpers/patch_apk.py --abi %s --out %s --apksigner <build-tools>/lib/apksigner.jar '
                 '--keystore tools/tmm-patch.keystore --js nviso-disable-flutter-tls.js --extra hooks/flutter/extra-patterns.json%s %s/*.apk'
-                % (abi, os.path.relpath(out_dir, C.ROOT), ' --disable-impeller' if no_imp else '', os.path.relpath(orig, C.ROOT)), timeout=1800)
+                % (abi, os.path.relpath(out_dir, C.ROOT), ' --disable-impeller' if no_imp else '', os.path.relpath(orig, C.ROOT)), timeout=1800,
+                status_msg='Patch libflutter.so, đóng gói + ký lại APK')
     rc = C.LAST_EXIT[0]
     result = {}
     for l in out:

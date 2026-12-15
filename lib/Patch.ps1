@@ -145,9 +145,9 @@ function Install-ApkSet([string[]]$Apks, [string]$Abi, [switch]$Replace) {
     if ($Replace) { $flags = @('-r', '-g') }
     $fl = $flags -join ' '
     if ($Apks.Count -eq 1) {
-        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install') + $flags + @('--abi', $Abi, $Apks[0])) -Display "adb install $fl --abi $Abi $names"
+        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install') + $flags + @('--abi', $Abi, $Apks[0])) -Display "adb install $fl --abi $Abi $names" -Status 'Cài app'
     } else {
-        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple') + $flags + @('--abi', $Abi) + $Apks) -Display "adb install-multiple $fl --abi $Abi $names"
+        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple') + $flags + @('--abi', $Abi) + $Apks) -Display "adb install-multiple $fl --abi $Abi $names" -Status 'Cài app'
     }
     $txt = $out -join ' '
     if ($txt -notmatch 'Success') {
@@ -265,7 +265,7 @@ function Invoke-PatchApk($Prof) {
     if ($noImp) { $args2 += '--disable-impeller'; $impArg = ' --disable-impeller' }
     $args2 += (Get-ApkList $orig)
     $disp = "python helpers\patch_apk.py --abi $abi --out $(Get-RelPath $outDir) --apksigner <build-tools>\lib\apksigner.jar --keystore tools\tmm-patch.keystore --js nviso-disable-flutter-tls.js --extra hooks\flutter\extra-patterns.json$impArg $(Get-RelPath $orig)\*.apk"
-    $out = Invoke-Native -Exe (Get-VenvBin 'python') -Arguments $args2 -Display $disp
+    $out = Invoke-Native -Exe (Get-VenvBin 'python') -Arguments $args2 -Display $disp -Status 'Patch libflutter.so, đóng gói + ký lại APK'
     $rc = $script:LastExit
     $result = $null
     foreach ($l in $out) {

@@ -22,9 +22,9 @@ def _base():
     return a
 
 
-def adb(*args, quiet=False, timeout=120):
-    disp = 'adb ' + C.fmt(args)
-    return C.run(_base() + list(args), display=disp, quiet=quiet, timeout=timeout)
+def adb(*args, quiet=False, timeout=120, status=None, display=None):
+    disp = display or 'adb ' + C.fmt(args)
+    return C.run(_base() + list(args), display=disp, quiet=quiet, timeout=timeout, status_msg=status)
 
 
 def adbq(*args, timeout=60):
@@ -111,14 +111,13 @@ def props():
 
 
 def wait_boot(timeout=240):
-    end = time.time() + timeout
-    while time.time() < end:
-        if select_device(no_prompt=True) == 'ok':
-            b = ''.join(adbq('shell', 'getprop', 'sys.boot_completed', timeout=15)).strip()
-            if b == '1':
-                return True
-        time.sleep(3)
-    return False
+    def check():
+        if select_device(no_prompt=True) != 'ok':
+            C.WAIT_NOTE[0] = 'adb chưa thấy máy'
+            return False
+        C.WAIT_NOTE[0] = 'Android đang khởi động'
+        return ''.join(adbq('shell', 'getprop', 'sys.boot_completed', timeout=15)).strip() == '1'
+    return C.wait_until('Đợi máy ảo khởi động', check, timeout, 3)
 
 
 def device_info():

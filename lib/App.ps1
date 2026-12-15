@@ -52,7 +52,8 @@ function Get-AppApks([string]$Pkg) {
             $local = Join-Path $dir ([IO.Path]::GetFileName($remote))
             $size = ((AdbQ shell stat -c %s $remote) -join '').Trim()
             if (-not ((Test-Path $local) -and ("$((Get-Item $local).Length)" -eq $size))) {
-                Adb pull $remote $local | Out-Null
+                $kb = 0; [void][int64]::TryParse($size, [ref]$kb)
+                [void](Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('pull', $remote, $local)) -Display "adb pull $remote $(Split-Path -Leaf $local)" -Status ("Kéo $(Split-Path -Leaf $local) về máy tính ({0})" -f (Format-Size $kb)))
             }
             if (Test-Path $local) { $files += $local }
         }
@@ -141,7 +142,7 @@ function Repair-AppAbi($Prof) {
     if ($keep.Count -eq 1) {
         $out = Adb install -r --abi $abi $keep[0]
     } else {
-        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple', '-r', '--abi', $abi) + $keep) -Display ("adb install-multiple -r --abi $abi " + (($keep | ForEach-Object { Split-Path -Leaf $_ }) -join ' '))
+        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple', '-r', '--abi', $abi) + $keep) -Display ("adb install-multiple -r --abi $abi " + (($keep | ForEach-Object { Split-Path -Leaf $_ }) -join ' ')) -Status 'Cài lại app'
     }
     return (($out -join ' ') -match 'Success')
 }
@@ -264,7 +265,7 @@ function Install-ApkFile([string]$File) {
         $apks = @(Get-ChildItem -Path $tmp -Filter '*.apk' -Recurse | ForEach-Object { $_.FullName })
         if (-not $apks.Count) { Bad 'Không thấy file .apk nào bên trong'; return $false }
         if (Get-ChildItem -Path $tmp -Filter '*.obb' -Recurse -ErrorAction SilentlyContinue) { Warn 'Gói có file OBB: script không tự chép OBB.' }
-        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple', '-r', '-g') + $apks) -Display ('adb install-multiple -r -g ' + (($apks | ForEach-Object { Split-Path -Leaf $_ }) -join ' '))
+        $out = Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('install-multiple', '-r', '-g') + $apks) -Display ('adb install-multiple -r -g ' + (($apks | ForEach-Object { Split-Path -Leaf $_ }) -join ' ')) -Status 'Cài app'
         return (($out -join ' ') -match 'Success')
     }
     Bad "Không hỗ trợ định dạng $ext (.apkm bị mã hoá: dùng APKMirror Installer trên máy ảo)"
@@ -338,7 +339,7 @@ function Test-AppLaunch([string]$Pkg, [int]$WaitSec = 8) {
     Adb shell am force-stop $Pkg | Out-Null
     Adb logcat -c | Out-Null
     Adb shell monkey -p $Pkg -c android.intent.category.LAUNCHER 1 | Out-Null
-    Start-Sleep -Seconds $WaitSec
+    Wait-Countdown "Đợi $Pkg mở (tự tắt trong lúc này = crash)" $WaitSec
     $appPid = ((AdbQ shell pidof $Pkg) -join ' ').Trim()
     if ($appPid) { return [pscustomobject]@{ Running = $true; Kind = 'running'; Lines = @(); Pid = $appPid } }
     $log = @(Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('logcat', '-d')) -Display 'adb logcat -d' -Quiet)
