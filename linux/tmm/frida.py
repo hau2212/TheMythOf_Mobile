@@ -45,22 +45,121 @@ def venv_pkg():
     return {'dnf': ['python3'], 'pacman': ['python'], 'zypper': ['python3']}.get(pm, ['python3-venv'])
 
 
+def diag():
+    """Chẩn đoán frida trong venv khi `frida --version` không ra version. kind:
+    ok | novenv | brokenvenv (python của venv không chạy) | nofrida | importerror (có frida nhưng import lỗi)
+    | launcher (import được nhưng script bin/frida hỏng: hay gặp khi chép / đổi tên thư mục toolkit, dòng #!
+    vẫn trỏ python ở đường dẫn cũ)."""
+    r = {'kind': 'ok', 'version': None, 'error': '', 'pyver': ''}
+    py = venv_bin('python')
+    if not os.path.exists(py):
+        r['kind'] = 'novenv'
+        if os.path.lexists(py) or os.path.exists(os.path.join(VENV, 'pyvenv.cfg')):
+            r['kind'], r['error'] = 'brokenvenv', 'bin/python không chạy'
+        return r
+    o = C.run([py, '-c', 'import sys; print("TMM_PY=%d.%d.%d" % sys.version_info[:3]); import frida; '
+               'print("TMM_FRIDA=" + frida.__version__)'], quiet=True, timeout=60)
+    pyl = [l for l in o if l.startswith('TMM_PY=')]
+    fr = [l for l in o if l.startswith('TMM_FRIDA=')]
+    errs = [l for l in o if l.strip() and not l.startswith('TMM_') and not re.match(r'^\s*\^+\s*$', l)]
+    r['error'] = errs[-1] if errs else ''
+    if not pyl:
+        r['kind'] = 'brokenvenv'
+        return r
+    r['pyver'] = pyl[0].split('TMM_PY=')[1].strip()
+    if not fr:
+        r['kind'] = 'nofrida' if re.search(r"No module named '?frida'?", ' '.join(o)) else 'importerror'
+        return r
+    r['version'] = fr[0].split('TMM_FRIDA=')[1].strip()
+    r['error'] = ''
+    exe = venv_bin('frida')
+    if not os.path.exists(exe):
+        r['kind'], r['error'] = 'launcher', 'không có bin/frida trong venv'
+        return r
+    v = C.run([exe, '--version'], quiet=True, timeout=60)
+    if not any(re.match(r'^\s*\d+\.\d+\.\d+', l) for l in v):
+        r['kind'] = 'launcher'
+        r['error'] = ([l for l in v if l.strip()] or [''])[-1]
+    return r
+
+
+def diag_text(d):
+    d = dict(d)
+    e = (d.get('error') or '').splitlines()[0] if d.get('error') else ''
+    d['error'] = e if len(e) <= 160 else e[:160] + '...'
+    return {
+        'novenv': 'Chưa có tools/venv-linux',
+        'brokenvenv': 'Python trong tools/venv-linux không chạy (%s): Python hệ thống đã đổi bản hoặc gỡ' % d['error'],
+        'nofrida': 'tools/venv-linux chưa cài frida',
+        'importerror': 'Có frida nhưng import lỗi: %s' % d['error'],
+        'launcher': 'frida %s cài rồi nhưng bin/frida không chạy (%s). Hay gặp khi chép / đổi tên thư mục toolkit'
+                    % (d['version'], d['error']),
+    }.get(d['kind'], '')
+
+
+def diag_fix_hint(d):
+    return {
+        'launcher': 'Script sẽ cài lại frida-tools để tạo lại bin/frida (không tải lại frida)',
+        'brokenvenv': 'Script sẽ xoá tools/venv-linux rồi tạo lại',
+        'importerror': 'Script sẽ tải lại frida (bỏ cache pip)',
+    }.get(d['kind'], 'Script sẽ tạo venv và pip install frida frida-tools')
+
+
+def _make_venv():
+    C.info('Tạo môi trường Python riêng cho toolkit (tools/venv-linux) để không đụng Python hệ thống')
+    C.run([sys.executable, '-m', 'venv', VENV], display='python3 -m venv tools/venv-linux', timeout=300, status_msg='Tạo Python venv')
+
+
 def install_venv():
+    import shutil
+    pip = 'tools/venv-linux/bin/python -m pip install'
+    d = diag()
+    if d['kind'] == 'brokenvenv':
+        C.warn(diag_text(d))
+        C.info('Xoá tools/venv-linux cũ rồi tạo lại (chỉ là môi trường Python của toolkit).')
+        shutil.rmtree(VENV, ignore_errors=True)
     if not os.path.exists(venv_bin('python')):
-        C.info('Tạo môi trường Python riêng cho toolkit (tools/venv-linux) để không đụng Python hệ thống')
-        C.run([sys.executable, '-m', 'venv', VENV], display='python3 -m venv tools/venv-linux', timeout=300, status_msg='Tạo Python venv')
+        _make_venv()
     if not os.path.exists(venv_bin('python')):
         C.bad('Tạo venv thất bại')
         return False
-    C.run([venv_bin('python'), '-m', 'pip', 'install', '--upgrade', 'pip'],
-          display='tools/venv-linux/bin/python -m pip install --upgrade pip', timeout=600, status_msg='Cập nhật pip')
+    py = venv_bin('python')
     spec = 'frida==%s' % C.CFG['FridaVersion'] if C.CFG.get('FridaVersion') else 'frida'
-    out = C.run([venv_bin('python'), '-m', 'pip', 'install', '--upgrade', spec, 'frida-tools'],
-                display='tools/venv-linux/bin/python -m pip install --upgrade %s frida-tools' % spec, timeout=1200,
-                status_msg='Tải + cài frida, frida-tools (pip)')
-    for l in out[-3:]:
-        C.say('       ' + l, 'dgray')
-    return bool(client_version())
+    d = diag()
+    if d['kind'] in ('novenv', 'nofrida') or (C.CFG.get('FridaVersion') and d['version'] and d['version'] != C.CFG['FridaVersion']):
+        C.run([py, '-m', 'pip', 'install', '--upgrade', 'pip'], display=pip + ' --upgrade pip', timeout=600, status_msg='Cập nhật pip')
+        out = C.run([py, '-m', 'pip', 'install', '--upgrade', spec, 'frida-tools'], display='%s --upgrade %s frida-tools' % (pip, spec),
+                    timeout=1200, status_msg='Tải + cài frida, frida-tools (pip)')
+        for l in out[-3:]:
+            C.say('       ' + l, 'dgray')
+        d = diag()
+    if d['kind'] == 'launcher':
+        C.warn(diag_text(d))
+        C.info('Cài lại frida-tools để tạo lại bin/frida, bin/frida-ps trỏ đúng thư mục hiện tại:')
+        C.run([py, '-m', 'pip', 'install', '--force-reinstall', '--no-deps', 'frida-tools'],
+              display=pip + ' --force-reinstall --no-deps frida-tools', timeout=600, status_msg='Tạo lại bin/frida')
+        d = diag()
+    if d['kind'] == 'importerror':
+        C.warn(diag_text(d))
+        C.info('Tải lại frida (bỏ cache pip) phòng trường hợp file _frida bị hỏng:')
+        C.run([py, '-m', 'pip', 'install', '--force-reinstall', '--no-cache-dir', spec, 'frida-tools'],
+              display='%s --force-reinstall --no-cache-dir %s frida-tools' % (pip, spec), timeout=1200, status_msg='Tải lại frida')
+        d = diag()
+    if d['kind'] not in ('ok', 'novenv') and C.confirm('Vẫn chưa được. Xoá hẳn tools/venv-linux và cài lại từ đầu?'):
+        shutil.rmtree(VENV, ignore_errors=True)
+        _make_venv()
+        if os.path.exists(py):
+            C.run([py, '-m', 'pip', 'install', '--upgrade', 'pip'], display=pip + ' --upgrade pip', timeout=600, status_msg='Cập nhật pip')
+            C.run([py, '-m', 'pip', 'install', '--no-cache-dir', spec, 'frida-tools'], display='%s --no-cache-dir %s frida-tools' % (pip, spec),
+                  timeout=1200, status_msg='Tải + cài frida, frida-tools (pip)')
+        d = diag()
+    if d['kind'] == 'ok':
+        C.ok('frida %s chạy được (Python %s)' % (d['version'], d['pyver']))
+        return True
+    C.bad(diag_text(d))
+    if d['kind'] == 'importerror':
+        C.hint('Python của venv: %s. Frida chưa có bản cho Python quá mới thì cài python3.12 rồi xoá tools/venv-linux.' % d['pyver'])
+    return False
 
 
 # ------------------------------------------------------------------ frida-server

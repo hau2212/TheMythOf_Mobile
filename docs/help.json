@@ -464,6 +464,24 @@
       "action": "resume"
     },
     {
+      "id": "frida-venv",
+      "title": "Báo 'chưa có frida' dù pip nói đã cài (Requirement already satisfied)",
+      "causes": [
+        "Chép hoặc đổi tên thư mục toolkit: frida.exe trong tools\\venv vẫn trỏ python.exe ở đường dẫn cũ (Fatal error in launcher).",
+        "Antivirus (Windows Defender) xoá file của frida, import frida lỗi DLL load failed.",
+        "Python gốc dùng để tạo venv đã gỡ hoặc đổi bản."
+      ],
+      "checks": [
+        "tools\\venv\\Scripts\\frida --version",
+        "tools\\venv\\Scripts\\python -c \"import frida; print(frida.__version__)\""
+      ],
+      "fixes": [
+        "Chọn a: script đọc lỗi thật rồi tự xử lý (tạo lại frida.exe, tải lại frida, hoặc xoá và tạo lại venv).",
+        "Làm tay: xoá thư mục tools\\venv rồi chạy lại Start.cmd.",
+        "Lỗi DLL load failed: xem Windows Security > Protection history, cho phép file của frida."
+      ]
+    },
+    {
       "id": "multi-device",
       "title": "Có nhiều máy ảo / script làm nhầm máy",
       "causes": [

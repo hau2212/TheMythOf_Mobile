@@ -53,24 +53,113 @@ function Install-Python {
     Update-PathFromRegistry
 }
 
+# Chẩn đoán frida trong tools\venv khi `frida --version` không ra version. Trả về Kind:
+#   ok          : frida.exe chạy được
+#   novenv      : chưa có tools\venv
+#   brokenvenv  : python của venv không chạy (Python gốc đã gỡ / đổi bản)
+#   nofrida     : venv chưa cài frida
+#   importerror : có frida nhưng import lỗi (thiếu/hỏng _frida.pyd, antivirus xoá, Python quá mới...)
+#   launcher    : import được nhưng frida.exe hỏng (hay gặp nhất: chép / đổi tên thư mục toolkit, frida.exe
+#                 vẫn trỏ python.exe ở đường dẫn cũ -> "Fatal error in launcher"), hoặc frida.exe bị xoá
+function Get-FridaDiag {
+    $r = [pscustomobject]@{ Kind = 'ok'; Version = $null; Error = ''; PyVer = '' }
+    $vpy = Get-VenvBin 'python'
+    if (-not (Test-Path $vpy)) {
+        $r.Kind = 'novenv'
+        if (Test-Path (Join-Path $script:VenvDir 'pyvenv.cfg')) { $r.Kind = 'brokenvenv'; $r.Error = 'thiếu python.exe' }
+        return $r
+    }
+    $o = @(Invoke-Native -Exe $vpy -Arguments @('-c', 'import sys; print("TMM_PY=%d.%d.%d" % sys.version_info[:3]); import frida; print("TMM_FRIDA=" + frida.__version__)') -Quiet)
+    $py = $o | Where-Object { $_ -match '^TMM_PY=(\S+)' } | Select-Object -First 1
+    if ($py) { $r.PyVer = ($py -replace '.*TMM_PY=', '').Trim() }
+    $fr = $o | Where-Object { $_ -match '^TMM_FRIDA=(\S+)' } | Select-Object -First 1
+    $errLine = ($o | Where-Object { $_ -match '\S' -and $_ -notmatch '^TMM_' -and $_ -notmatch '^\s*\^+\s*$' } | Select-Object -Last 1)
+    if (-not $py) { $r.Kind = 'brokenvenv'; $r.Error = "$errLine"; return $r }
+    if (-not $fr) {
+        if ($o -match "No module named '?frida'?") { $r.Kind = 'nofrida' } else { $r.Kind = 'importerror' }
+        $r.Error = "$errLine"
+        return $r
+    }
+    $r.Version = ($fr -replace '.*TMM_FRIDA=', '').Trim()
+    $exe = Get-VenvBin 'frida'
+    if (-not (Test-Path $exe)) { $r.Kind = 'launcher'; $r.Error = 'không có ' + (Split-Path -Leaf $exe) + ' trong venv'; return $r }
+    $v = @(Invoke-Native -Exe $exe -Arguments @('--version') -Quiet)
+    if (-not ($v | Where-Object { $_ -match '^\s*\d+\.\d+\.\d+' })) {
+        $r.Kind = 'launcher'
+        $r.Error = "$(($v | Where-Object { $_ -match '\S' } | Select-Object -Last 1))"
+    }
+    return $r
+}
+
+function Get-FridaDiagText($d) {
+    $e = (("$($d.Error)" -split "[\r\n]+")[0] -replace '\s*At \S+:\d+ char:\d+.*$', '').Trim()
+    if ($e.Length -gt 160) { $e = $e.Substring(0, 160) + '...' }
+    $d = [pscustomobject]@{ Kind = $d.Kind; Version = $d.Version; Error = $e; PyVer = $d.PyVer }
+    switch ($d.Kind) {
+        'novenv' { return 'Chưa có tools\venv' }
+        'brokenvenv' { return "Python trong tools\venv không chạy ($($d.Error)): Python gốc đã gỡ hoặc đổi bản" }
+        'nofrida' { return 'tools\venv chưa cài frida' }
+        'importerror' { return "Có frida nhưng import lỗi: $($d.Error)" }
+        'launcher' { return "frida $($d.Version) cài rồi nhưng frida.exe không chạy ($($d.Error)). Hay gặp khi chép / đổi tên thư mục toolkit" }
+    }
+    return ''
+}
+
 function Install-FridaVenv {
     $py = Find-Python
     if (-not $py) { return $false }
     $pyExe = $py[0]
     $pyArgs = @()
     if ($py.Count -gt 1) { $pyArgs = @($py[1..($py.Count - 1)]) }
+    $d = Get-FridaDiag
+    if ($d.Kind -eq 'brokenvenv') {
+        Warn (Get-FridaDiagText $d)
+        Info 'Xoá tools\venv cũ rồi tạo lại (chỉ là môi trường Python của toolkit, không đụng gì khác).'
+        Remove-Item -Recurse -Force -Path $script:VenvDir -ErrorAction SilentlyContinue
+    }
     if (-not (Test-Path (Get-VenvBin 'python'))) {
         Info 'Tạo môi trường Python riêng cho toolkit (tools\venv) để không đụng Python hệ thống'
         Invoke-Native -Exe $pyExe -Arguments ($pyArgs + @('-m', 'venv', $script:VenvDir)) -Display "py -m venv tools\venv" -Status 'Tạo Python venv' | Out-Null
     }
     $vpy = Get-VenvBin 'python'
     if (-not (Test-Path $vpy)) { Bad 'Tạo venv thất bại'; return $false }
-    Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', 'pip') -Display 'tools\venv\Scripts\python -m pip install --upgrade pip' -Status 'Cập nhật pip' | Out-Null
     $spec = 'frida'
     if ($script:Cfg.FridaVersion) { $spec = "frida==$($script:Cfg.FridaVersion)" }
-    $out = Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', $spec, 'frida-tools') -Display "tools\venv\Scripts\python -m pip install --upgrade $spec frida-tools" -Status 'Tải + cài frida, frida-tools (pip)'
-    $out | Select-Object -Last 3 | ForEach-Object { Say "       $_" 'DarkGray' }
-    return [bool](Get-FridaClientVersion)
+    $pip = 'tools\venv\Scripts\python -m pip install'
+    $d = Get-FridaDiag
+    if ($d.Kind -in @('novenv', 'nofrida') -or ($script:Cfg.FridaVersion -and $d.Version -and $d.Version -ne $script:Cfg.FridaVersion)) {
+        Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', 'pip') -Display "$pip --upgrade pip" -Status 'Cập nhật pip' | Out-Null
+        $out = Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', $spec, 'frida-tools') -Display "$pip --upgrade $spec frida-tools" -Status 'Tải + cài frida, frida-tools (pip)'
+        $out | Select-Object -Last 3 | ForEach-Object { Say "       $_" 'DarkGray' }
+        $d = Get-FridaDiag
+    }
+    if ($d.Kind -eq 'launcher') {
+        Warn (Get-FridaDiagText $d)
+        Info 'Cài lại frida-tools để tạo lại frida.exe, frida-ps.exe trỏ đúng thư mục hiện tại:'
+        Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--force-reinstall', '--no-deps', 'frida-tools') -Display "$pip --force-reinstall --no-deps frida-tools" -Status 'Tạo lại frida.exe' | Out-Null
+        $d = Get-FridaDiag
+    }
+    if ($d.Kind -eq 'importerror') {
+        Warn (Get-FridaDiagText $d)
+        Info 'Tải lại frida (bỏ cache pip) phòng trường hợp file _frida bị hỏng / bị antivirus xoá:'
+        Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--force-reinstall', '--no-cache-dir', $spec, 'frida-tools') -Display "$pip --force-reinstall --no-cache-dir $spec frida-tools" -Status 'Tải lại frida' | Out-Null
+        $d = Get-FridaDiag
+    }
+    if ($d.Kind -ne 'ok' -and $d.Kind -ne 'novenv' -and (Confirm-Yes 'Vẫn chưa được. Xoá hẳn tools\venv và cài lại từ đầu?')) {
+        Remove-Item -Recurse -Force -Path $script:VenvDir -ErrorAction SilentlyContinue
+        Invoke-Native -Exe $pyExe -Arguments ($pyArgs + @('-m', 'venv', $script:VenvDir)) -Display "py -m venv tools\venv" -Status 'Tạo Python venv' | Out-Null
+        if (Test-Path $vpy) {
+            Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--upgrade', 'pip') -Display "$pip --upgrade pip" -Status 'Cập nhật pip' | Out-Null
+            Invoke-Native -Exe $vpy -Arguments @('-m', 'pip', 'install', '--no-cache-dir', $spec, 'frida-tools') -Display "$pip --no-cache-dir $spec frida-tools" -Status 'Tải + cài frida, frida-tools (pip)' | Out-Null
+        }
+        $d = Get-FridaDiag
+    }
+    if ($d.Kind -eq 'ok') { Ok "frida $($d.Version) chạy được (Python $($d.PyVer))"; return $true }
+    Bad (Get-FridaDiagText $d)
+    if ($d.Kind -eq 'importerror') {
+        Hint "Python của venv: $($d.PyVer). Nếu lỗi là DLL load failed / No module named '_frida': kiểm tra Windows Security > Protection history (Defender hay xoá file của frida), cho phép rồi chạy lại; hoặc cài Python 3.12 rồi xoá tools\venv."
+    }
+    return $false
 }
 
 # ---------------------------------------------------------------- frida-server

@@ -45,7 +45,14 @@ $script:StageDefs['host'] = [pscustomobject]@{
         $py = Find-Python
         if (-not $py) { return New-Result $false 'Không tìm thấy Python 3' 'Script sẽ cài bằng winget (hỏi trước) hoặc bạn cài từ python.org' }
         $fv = Get-FridaClientVersion
-        if (-not $fv) { return New-Result $false 'Chưa có frida trong tools\venv' 'Script sẽ tạo venv và pip install frida frida-tools' }
+        if (-not $fv) {
+            $d = Get-FridaDiag
+            $how = 'Script sẽ tạo venv và pip install frida frida-tools'
+            if ($d.Kind -eq 'launcher') { $how = 'Script sẽ cài lại frida-tools để tạo lại frida.exe (không tải lại frida)' }
+            elseif ($d.Kind -eq 'brokenvenv') { $how = 'Script sẽ xoá tools\venv rồi tạo lại' }
+            elseif ($d.Kind -eq 'importerror') { $how = 'Script sẽ tải lại frida (bỏ cache pip)' }
+            return New-Result $false (Get-FridaDiagText $d) $how
+        }
         if ($script:Cfg.FridaVersion -and $fv -ne $script:Cfg.FridaVersion) { return New-Result $false "frida $fv khác bản trong config.json ($($script:Cfg.FridaVersion))" }
         $script:FridaVersion = $fv
         return New-Result $true "adb $adbVer | Python OK | frida $fv"

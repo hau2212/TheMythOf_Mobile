@@ -83,7 +83,8 @@ class _Host:
         if not fv:
             if not F.venv_supported():
                 return res(False, 'Python thiếu module venv/ensurepip', 'Cần cài gói %s' % ' '.join(F.venv_pkg()))
-            return res(False, 'Chưa có frida trong tools/venv-linux', 'Script sẽ tạo venv và pip install frida frida-tools')
+            d = F.diag()
+            return res(False, F.diag_text(d), F.diag_fix_hint(d))
         if C.CFG.get('FridaVersion') and fv != C.CFG['FridaVersion']:
             return res(False, 'frida %s khác bản trong config.json (%s)' % (fv, C.CFG['FridaVersion']))
         F.FV['client'] = fv
