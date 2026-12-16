@@ -205,44 +205,160 @@ function Get-FridaServerState {
     return [pscustomobject]@{ Version = $ver; Running = ($fpid -match '^\d+'); Arch = (Get-FridaRemoteArch) }
 }
 
-# Dat frida-server dung kien truc: giu moi ban o /data/local/tmp/frida-server-<arch>,
-# roi symlink /data/local/tmp/frida-server sang ban dang can (doi qua lai khong phai push lai).
-function Set-FridaServerArch([string]$Arch, [string]$Version) {
-    $remote = "/data/local/tmp/frida-server-$Arch"
-    $have = ((AdbQ shell ls $remote) -join '')
-    if ($have -notmatch 'No such file') {
-        # Ban cu tren may ao (vd 17.31.0) ma frida tren host da len 17.31.1 -> xoa de day ban khop
-        $oldVer = ((AdbQ shell $remote --version) -join ' ').Trim()
-        if ($oldVer -ne $Version) {
-            Info "frida-server-$Arch tren may ao la ban '$oldVer', can $Version -> tai + day ban moi"
-            Invoke-Root 'pkill -f frida-server' | Out-Null
-            Invoke-Root "rm -f $remote" | Out-Null
-            $have = 'No such file'
+# ---------------------------------------------------------------- đồng nhất frida hai bên
+# Kiểm kê mọi frida-server trên máy ảo trong MỘT lần chạy root: từng file (version + sha256), symlink, và
+# từng tiến trình đang chạy (file nào sinh ra nó). Version của file xác định bằng sha256 so với file ở
+# tools\frida trên máy tính (chắc chắn, kể cả bản arm64 không chạy được --version từ shell), không có thì
+# dùng --version. Như vậy bắt được cả trường hợp file đã thay mà tiến trình cũ vẫn chạy.
+$script:FridaInvLines = @(
+    'for f in /data/local/tmp/frida-server* /data/local/tmp/fs[0-9]*; do',
+    '  [ -e "$f" ] || [ -L "$f" ] || continue',
+    '  if [ -L "$f" ]; then echo "LINK|$f|$(readlink "$f")"; continue; fi',
+    '  v=$("$f" --version 2>/dev/null | head -n 1)',
+    '  h=$(sha256sum "$f" 2>/dev/null | cut -d " " -f 1)',
+    '  echo "FILE|$f|$v|$h"',
+    'done',
+    'for d in /proc/[0-9]*; do',
+    '  c=$(tr ''\000'' '' '' < $d/cmdline 2>/dev/null)',
+    '  case "$c" in */data/local/tmp/frida-server*|*/data/local/tmp/fs[0-9]*) ;; *) continue ;; esac',
+    '  case "$c" in *tmm_fridainv*|su\ *|sh\ *) continue ;; esac',
+    '  echo "PROC|${d#/proc/}|$(readlink $d/exe 2>/dev/null)|$c"',
+    'done',
+    'echo TMM_INV_END'
+)
+
+# Bảng sha256 -> version của các frida-server đã tải về tools\frida.
+function Get-FridaHostHashes {
+    $map = @{}
+    $dir = Join-Path $script:ToolsDir 'frida'
+    if (-not (Test-Path $dir)) { return $map }
+    foreach ($f in Get-ChildItem -Path $dir -File -Filter 'frida-server-*-android-*' | Where-Object { $_.Name -notmatch '\.xz$' }) {
+        if ($f.Name -match '^frida-server-(\d+\.\d+\.\d+)-android-(\S+)$') {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLower()
+            $map[$h] = [pscustomobject]@{ Version = $Matches[1]; Arch = $Matches[2]; Path = $f.FullName }
         }
     }
-    if ($have -match 'No such file') {
-        $devArch = ''
-        if ($script:Dev) { $devArch = Get-FridaArch $script:Dev.Abi }
-        $curArch = Get-FridaRemoteArch
-        $curVer = ((AdbQ shell /data/local/tmp/frida-server --version) -join ' ').Trim()
-        $isPlainFile = -not (((AdbQ shell readlink /data/local/tmp/frida-server) -join '').Trim())
-        if ($isPlainFile -and $Arch -eq $devArch -and $curArch -eq $Arch -and $curVer -eq $Version) {
-            Info "Giu lai frida-server $Arch da co san tren may ao"
-            Invoke-Root "mv /data/local/tmp/frida-server $remote" | Out-Null
-        } else {
-            $bin = Get-FridaServerFile $Version $Arch
-            if (-not $bin) {
-                Wait-User "Tai frida-server-$Version-android-$Arch.xz (github.com/frida/frida/releases), giai nen vao tools\frida\ voi ten frida-server-$Version-android-$Arch"
-                $bin = Get-FridaServerFile $Version $Arch
-                if (-not $bin) { return $false }
+    return $map
+}
+
+function Get-FridaInventory {
+    $out = @(Invoke-RootScript 'fridainv' $script:FridaInvLines -Quiet)
+    $hashes = Get-FridaHostHashes
+    $files = @(); $links = @{}; $procs = @()
+    foreach ($l in $out) {
+        $p = "$l".Trim() -split '\|'
+        if ($p[0] -eq 'FILE' -and $p.Count -ge 2) {
+            $v = ''; if ($p.Count -ge 3 -and $p[2] -match '^\s*(\d+\.\d+\.\d+)') { $v = $Matches[1] }
+            $h = ''; if ($p.Count -ge 4) { $h = $p[3].Trim().ToLower() }
+            $src = 'chạy --version'
+            if ($h -and $hashes.ContainsKey($h)) { $v = $hashes[$h].Version; $src = 'sha256 khớp file trên máy tính' }
+            elseif (-not $v) { $src = 'không đọc được version' }
+            $files += [pscustomobject]@{ Path = $p[1]; Version = $v; Hash = $h; Source = $src }
+        } elseif ($p[0] -eq 'LINK' -and $p.Count -ge 3) {
+            $t = $p[2].Trim(); if ($t -notmatch '^/') { $t = '/data/local/tmp/' + $t }
+            $links[$p[1]] = $t
+        } elseif ($p[0] -eq 'PROC' -and $p.Count -ge 4) {
+            $exe = $p[2].Trim(); $deleted = $exe -match '\(deleted\)'
+            $bin = ($exe -replace '\s*\(deleted\)$', '')
+            if ($bin -notmatch '^/data/local/tmp/') {
+                # chạy qua lớp dịch ARM: exe là trình dịch, file thật là tham số đầu của dòng lệnh
+                $bin = (($p[3].Trim() -split '\s+') | Where-Object { $_ -match '^/data/local/tmp/' } | Select-Object -First 1)
+                if ($links.ContainsKey($bin)) { $bin = $links[$bin] }
             }
-            Adb push $bin $remote | Out-Null
+            $procs += [pscustomobject]@{ Pid = $p[1]; Bin = $bin; Deleted = $deleted; Version = ''; Cmd = $p[3].Trim() }
         }
     }
-    Invoke-Root "chmod 755 $remote" | Out-Null
-    Invoke-Root "ln -sf $remote /data/local/tmp/frida-server" | Out-Null
+    foreach ($pr in $procs) {
+        $f = $files | Where-Object { $_.Path -eq $pr.Bin } | Select-Object -First 1
+        if ($f -and -not $pr.Deleted) { $pr.Version = $f.Version }
+    }
+    return [pscustomobject]@{ Files = $files; Links = $links; Procs = $procs; Ok = ($out -match 'TMM_INV_END').Count -gt 0 }
+}
+
+function Show-FridaInventory($Inv, [string]$Want) {
+    Say "     máy tính : frida $Want (tools\venv)" 'DarkGray'
+    if (-not $Inv.Files.Count -and -not $Inv.Procs.Count) { Say '     máy ảo   : chưa có frida-server nào trong /data/local/tmp' 'DarkGray' }
+    foreach ($f in $Inv.Files) {
+        $tag = 'KHỚP'; $c = 'DarkGray'
+        if ($f.Version -ne $Want) { $tag = 'LỆCH'; $c = 'Yellow' }
+        $v = $f.Version; if (-not $v) { $v = '?' }
+        Say ("     máy ảo   : {0,-40} {1,-9} {2} ({3})" -f $f.Path, $v, $tag, $f.Source) $c
+    }
+    foreach ($k in $Inv.Links.Keys) { Say "     máy ảo   : $k -> $($Inv.Links[$k])" 'DarkGray' }
+    foreach ($p in $Inv.Procs) {
+        $v = $p.Version; if (-not $v) { $v = '?' }
+        $c = 'DarkGray'; $tag = 'KHỚP'
+        if ($p.Version -ne $Want) { $c = 'Yellow'; $tag = 'LỆCH' }
+        if ($p.Deleted) { $tag = 'LỆCH (file đã bị xoá/thay, tiến trình cũ vẫn chạy)' }
+        Say ("     đang chạy: pid {0,-6} {1,-33} {2,-9} {3}" -f $p.Pid, $p.Bin, $v, $tag) $c
+    }
+}
+
+# Đánh giá hai bên có đồng nhất không. Trả về chuỗi lỗi đầu tiên, rỗng = khớp.
+function Get-FridaMismatch($Inv, [string]$Want, [string]$Arch) {
+    if (-not $Inv.Ok) { return 'Không kiểm kê được frida-server trên máy ảo (chưa có root?)' }
+    $target = "/data/local/tmp/frida-server-$Arch"
+    $tf = $Inv.Files | Where-Object { $_.Path -eq $target } | Select-Object -First 1
+    if (-not $tf) { return "Chưa có $target trên máy ảo" }
+    if ($tf.Version -ne $Want) { $v = $tf.Version; if (-not $v) { $v = 'không rõ' }; return "frida-server-$Arch trên máy ảo là bản $v, máy tính là frida $Want" }
+    $lk = $Inv.Links['/data/local/tmp/frida-server']
+    if ($lk -ne $target) { return "/data/local/tmp/frida-server chưa trỏ tới frida-server-$Arch" }
+    $bad = $Inv.Procs | Where-Object { $_.Version -ne $Want } | Select-Object -First 1
+    if ($bad) {
+        $v = $bad.Version; if (-not $v) { $v = 'không rõ' }
+        if ($bad.Deleted) { return "Tiến trình frida-server cũ (pid $($bad.Pid)) vẫn chạy dù file đã bị thay" }
+        return "Đang chạy frida-server bản $v (pid $($bad.Pid), $($bad.Bin)), máy tính là frida $Want"
+    }
+    $old = $Inv.Files | Where-Object { $_.Version -ne $Want } | Select-Object -First 1
+    if ($old) { $v = $old.Version; if (-not $v) { $v = 'không rõ' }; return "Còn file frida-server cũ: $($old.Path) (bản $v)" }
+    if (-not ($Inv.Procs | Where-Object { $_.Bin -eq $target })) { return "frida-server $Want ($Arch) chưa chạy" }
+    return ''
+}
+
+# Đưa máy ảo về đúng MỘT bản frida-server = frida trên máy tính: dừng mọi tiến trình frida-server, xoá
+# mọi file lệch version (cả bản tên ngẫu nhiên fsNNNNN của chế độ chạy nhanh), đẩy bản đúng nếu thiếu,
+# trỏ symlink. -NoStart: không chạy (người gọi tự chạy). Trả về $true nếu file + symlink đã đúng.
+function Sync-FridaServer([string]$Arch, [string]$Version, [switch]$NoStart, [switch]$RemoveRandom) {
+    if (-not $Version -or -not $Arch) { Bad 'Chưa biết version frida trên máy tính / kiến trúc cần dùng: không đồng nhất được.'; return $false }
+    $inv = Get-FridaInventory
+    if (-not $inv.Ok) { Bad 'Không kiểm kê được frida-server trên máy ảo (cần root).'; return $false }
+    $target = "/data/local/tmp/frida-server-$Arch"
+    # 1. dừng mọi tiến trình frida-server (kể cả bản cũ chạy từ file đã bị xoá)
+    $pids = @($inv.Procs | ForEach-Object { $_.Pid })
+    if ($pids.Count) {
+        Info ("Dừng frida-server đang chạy (pid {0})" -f ($pids -join ', '))
+        Invoke-Root ("kill -9 " + ($pids -join ' ') + ' 2>/dev/null; pkill -f /data/local/tmp/frida-server') | Out-Null
+        [void](Wait-Until -Message 'Đợi frida-server cũ dừng hẳn' -TimeoutSec 15 -IntervalSec 1 -Check { (Get-FridaInventory).Procs.Count -eq 0 })
+    }
+    # 2. xoá file lệch version / không rõ version; file thường (không phải symlink) ở /data/local/tmp/frida-server
+    $rm = @()
+    foreach ($f in $inv.Files) {
+        $isRandom = $f.Path -match '/fs\d+$'
+        if ($f.Version -ne $Version -or ($RemoveRandom -and $isRandom) -or $f.Path -eq '/data/local/tmp/frida-server') { $rm += $f.Path }
+    }
+    if ($rm.Count) {
+        Info ('Xoá frida-server lệch version / bản tên ngẫu nhiên cũ trên máy ảo: ' + ($rm -join ', '))
+        Invoke-Root ('rm -f ' + ($rm -join ' ')) | Out-Null
+    }
+    # 3. đẩy bản đúng nếu chưa có
+    $keep = $inv.Files | Where-Object { $_.Path -eq $target -and $_.Version -eq $Version } | Select-Object -First 1
+    if (-not $keep) {
+        $bin = Get-FridaServerFile $Version $Arch
+        if (-not $bin) {
+            Wait-User "Tải frida-server-$Version-android-$Arch.xz (github.com/frida/frida/releases), giải nén vào tools\frida\ với tên frida-server-$Version-android-$Arch"
+            $bin = Get-FridaServerFile $Version $Arch
+            if (-not $bin) { return $false }
+        }
+        $sz = (Get-Item $bin).Length
+        [void](Invoke-Native -Exe $script:AdbExe -Arguments (@(Get-AdbBase) + @('push', $bin, $target)) -Display "adb push tools\frida\$(Split-Path -Leaf $bin) $target" -Status ("Đẩy frida-server $Version ($Arch, {0}) lên máy ảo" -f (Format-Size $sz)))
+    }
+    Invoke-Root "chmod 755 $target; ln -sf $target /data/local/tmp/frida-server" | Out-Null
+    if (-not $NoStart) { Start-FridaServer }
     return $true
 }
+
+# Giữ tên cũ cho chỗ khác gọi (đổi kiến trúc khi app crash...): giờ là đồng nhất đầy đủ, không chạy.
+function Set-FridaServerArch([string]$Arch, [string]$Version) { return (Sync-FridaServer -Arch $Arch -Version $Version -NoStart) }
 
 function Start-FridaServer {
     if ($script:RootMode -eq 'magisk') {

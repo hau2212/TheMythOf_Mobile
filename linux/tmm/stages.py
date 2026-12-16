@@ -619,7 +619,7 @@ class _App:
 
 # ==================================================================== 11. FRIDA-SERVER
 @stage('frida', '11. frida-server trên máy ảo', False,
-       ['frida-server phải cùng version với frida trên host, và đúng kiến trúc mà APP chạy.',
+       ['frida-server phải CÙNG version với frida trên máy tính, và đúng kiến trúc mà APP chạy.',
         'App arm64 trên máy x86_64 cần frida-server arm64 (chạy qua lớp dịch). Mất sau reboot -> resume chạy lại.'])
 class _Frida:
     @staticmethod
@@ -631,22 +631,22 @@ class _Frida:
         if not F.FV['client']:
             F.FV['client'] = F.client_version()
         want = want_frida_arch()
-        C.show_cmd('adb shell /data/local/tmp/frida-server --version ; adb shell readlink /data/local/tmp/frida-server ; ' + SU('pidof frida-server'))
-        s = F.server_state()
-        if want and s['arch'] and s['arch'] != want:
-            return res(False, 'frida-server trên máy là bản %s, app cần bản %s' % (s['arch'], want), 'Script sẽ đổi sang bản khớp với app')
-        if not s['version']:
-            return res(False, 'Chưa có /data/local/tmp/frida-server (hoặc không chạy được)', 'Script sẽ tải bản %s rồi push lên' % want)
-        if s['version'] != F.FV['client']:
-            return res(False, 'frida-server %s khác client %s' % (s['version'], F.FV['client']), 'Script sẽ thay bằng bản khớp')
-        if not s['running']:
-            return res(False, 'frida-server %s chưa chạy' % s['version'], 'Script sẽ chạy nó (nền, root)')
+        cv = F.FV['client']
+        if not cv:
+            return res(False, 'Không đọc được version frida trên máy tính', 'Chạy lại giai đoạn 1 (Host)')
+        C.show_cmd('adb push work/tmm_fridainv.sh + chạy bằng root: liệt kê frida-server* (version + sha256), symlink, tiến trình đang chạy')
+        inv = F.inventory()
+        mm = F.mismatch(inv, cv, want)
+        if mm:
+            F.show_inventory(inv, cv)
+            return res(False, mm, 'Script sẽ dừng mọi frida-server, xoá bản lệch, đẩy frida-server %s (%s) rồi chạy lại' % (cv, want))
         if not F.frida_ps_ok():
             return res(False, 'frida-ps không kết nối được frida-server')
+        p = next((x for x in inv['procs'] if x['bin'] == '/data/local/tmp/frida-server-' + want), {})
         extra = ''
         if CTX['app'] and CTX['app'].get('Translated'):
             extra = ' | bản %s chạy qua lớp dịch, khớp app %s' % (want, CTX['app']['AppAbi'])
-        return res(True, 'frida-server %s đang chạy, khớp client%s' % (s['version'], extra))
+        return res(True, 'máy tính frida %s = máy ảo frida-server %s (%s, pid %s), frida-ps OK%s' % (cv, cv, want, p.get('pid'), extra))
 
     @staticmethod
     def fix():
@@ -661,13 +661,18 @@ class _Frida:
             return
         if CTX['app'] and CTX['app'].get('Translated'):
             C.info('App chạy %s qua lớp dịch, nên dùng frida-server bản %s thay vì bản của máy ảo.' % (CTX['app']['AppAbi'], want))
-        D.root_cmd('pkill -f frida-server')
-        time.sleep(1)
-        if not F.set_server_arch(want, F.FV['client']):
+        cv = F.FV['client']
+        if not F.sync_server(want, cv):
             return
-        F.start_server()
-        s = F.server_state()
-        if (not s['running'] or not s['version']) and CTX['app'] and CTX['app'].get('Translated'):
+        inv = F.inventory()
+        mm = F.mismatch(inv, cv, want)
+        if mm:
+            C.warn('Sau khi đồng nhất vẫn chưa khớp: ' + mm)
+            F.show_inventory(inv, cv)
+        else:
+            C.ok('Đã đồng nhất: máy tính frida %s = máy ảo frida-server %s (%s)' % (cv, cv, want))
+        running = any(p['bin'] == '/data/local/tmp/frida-server-' + want for p in inv['procs'])
+        if not running and CTX['app'] and CTX['app'].get('Translated'):
             C.warn('frida-server bản %s không chạy được trên máy ảo này (lớp dịch ARM không chạy binary arm64 từ shell).' % want)
             C.hint('Chuyển app sang chế độ không Frida: chỉ DNAT + CA hệ thống. App Java/Kotlin không pin cert thì vẫn đọc được.')
             if CTX['app'].get('Framework') == 'Flutter':

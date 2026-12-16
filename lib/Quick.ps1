@@ -236,18 +236,21 @@ function Start-QuickFrida {
     if (-not $ver) { Warn 'Chưa có frida trong venv: bỏ qua frida-server.'; return $false }
     $abi = ((AdbQ shell getprop ro.product.cpu.abi) -join '').Trim()
     $arch = switch ($abi) { 'arm64-v8a' { 'arm64' } 'x86_64' { 'x86_64' } 'x86' { 'x86' } default { 'arm' } }
-    $bin = Get-FridaServerFile $ver $arch
-    if (-not $bin) { Bad "Không tải được frida-server $ver ($arch)"; return $false }
+    # Đồng nhất trước: dừng + xoá mọi frida-server lệch version (kể cả fsNNNNN của lần trước), có đúng bản $ver
+    if (-not (Sync-FridaServer -Arch $arch -Version $ver -NoStart -RemoveRandom)) { Bad "Không chuẩn bị được frida-server $ver ($arch)"; return $false }
     $name = 'fs' + (Get-Random -Minimum 10000 -Maximum 99999)
-    AdbQ shell 'pkill -f "/data/local/tmp/fs[0-9]"' | Out-Null
-    Adb push $bin "/data/local/tmp/$name" | Out-Null
+    Adb shell cp "/data/local/tmp/frida-server-$arch" "/data/local/tmp/$name" | Out-Null
     $p = $script:QuickFridaPort
     $hid = Get-HiddenStyle
     Show-Cmd "adb shell `"chmod 755 /data/local/tmp/$name; /data/local/tmp/$name -l 127.0.0.1:$p -D`"   (tên ngẫu nhiên, cổng ${p}: app hay dò tên frida-server và cổng 27042)"
     Start-Process -FilePath $script:AdbExe -ArgumentList (@(Get-AdbBase) + @('shell', "chmod 755 /data/local/tmp/$name; /data/local/tmp/$name -l 127.0.0.1:$p -D")) @hid | Out-Null
     [void](Wait-Until -Message 'Đợi frida-server chạy' -TimeoutSec 15 -IntervalSec 1 -Check { [bool](((AdbQ shell pidof $name) -join '').Trim()) })
     Adb forward "tcp:$p" "tcp:$p" | Out-Null
-    Ok "frida-server $ver ($arch) trên máy ảo 127.0.0.1:$p (đã forward)"
+    $inv = Get-FridaInventory
+    $run = $inv.Procs | Where-Object { $_.Bin -eq "/data/local/tmp/$name" } | Select-Object -First 1
+    $bad = $inv.Procs | Where-Object { $_.Version -ne $ver }
+    if (-not $run -or $bad) { Warn "frida-server trên máy ảo chưa khớp frida $ver trên máy tính:"; Show-FridaInventory $inv $ver; return $false }
+    Ok "máy tính frida $ver = máy ảo frida-server $ver ($arch, $name, pid $($run.Pid)), cổng 127.0.0.1:$p (đã forward)"
     return $true
 }
 

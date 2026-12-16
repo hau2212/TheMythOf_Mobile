@@ -222,20 +222,26 @@ def start_frida():
         return False
     abi = ''.join(D.adbq('shell', 'getprop', 'ro.product.cpu.abi')).strip()
     arch = {'arm64-v8a': 'arm64', 'x86_64': 'x86_64', 'x86': 'x86'}.get(abi, 'arm')
-    b = F.server_file(ver, arch)
-    if not b:
-        C.bad('Không tải được frida-server %s (%s)' % (ver, arch))
+    # Đồng nhất trước: dừng + xoá mọi frida-server lệch version (kể cả fsNNNNN của lần trước), có đúng bản ver
+    if not F.sync_server(arch, ver, start=False, remove_random=True):
+        C.bad('Không chuẩn bị được frida-server %s (%s)' % (ver, arch))
         return False
     name = 'fs%d' % random.randint(10000, 99999)
-    D.adbq('shell', 'pkill -f "/data/local/tmp/fs[0-9]"')
-    D.adb('push', b, '/data/local/tmp/' + name)
+    D.adb('shell', 'cp', '/data/local/tmp/frida-server-' + arch, '/data/local/tmp/' + name)
     cmd = 'chmod 755 /data/local/tmp/%s; /data/local/tmp/%s -l 127.0.0.1:%d -D' % (name, name, FRIDA_PORT)
     C.show_cmd('adb shell "%s"   (tên ngẫu nhiên, cổng %d: app hay dò tên frida-server và cổng 27042)' % (cmd, FRIDA_PORT))
     subprocess.Popen(D._base() + ['shell', cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      stdin=subprocess.DEVNULL, start_new_session=True)
     C.wait_until('Đợi frida-server chạy', lambda: bool(''.join(D.adbq('shell', 'pidof', name)).strip()), 15, 1)
     D.adb('forward', 'tcp:%d' % FRIDA_PORT, 'tcp:%d' % FRIDA_PORT)
-    C.ok('frida-server %s (%s) trên máy ảo 127.0.0.1:%d (đã forward)' % (ver, arch, FRIDA_PORT))
+    inv = F.inventory()
+    run = next((p for p in inv['procs'] if p['bin'] == '/data/local/tmp/' + name), None)
+    if not run or any(p['version'] != ver for p in inv['procs']):
+        C.warn('frida-server trên máy ảo chưa khớp frida %s trên máy tính:' % ver)
+        F.show_inventory(inv, ver)
+        return False
+    C.ok('máy tính frida %s = máy ảo frida-server %s (%s, %s, pid %s), cổng 127.0.0.1:%d (đã forward)'
+         % (ver, ver, arch, name, run['pid'], FRIDA_PORT))
     return True
 
 

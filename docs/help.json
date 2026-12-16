@@ -451,15 +451,20 @@
     },
     {
       "id": "frida-version",
-      "title": "Script báo 'frida-server X khác client Y'",
+      "title": "Script báo frida-server trên máy ảo lệch version frida trên máy tính",
       "causes": [
-        "frida trên máy tính đã được nâng cấp, máy ảo còn frida-server bản cũ."
+        "frida trên máy tính đã nâng cấp (pip), máy ảo còn frida-server bản cũ.",
+        "Bản cũ của script: chỉ đổi symlink sang file cũ có sẵn nên lặp mãi.",
+        "File đã được thay nhưng tiến trình frida-server cũ vẫn chạy."
       ],
       "checks": [
-        "adb shell /data/local/tmp/frida-server --version"
+        "tools\\venv\\Scripts\\frida --version   (máy tính)",
+        "adb shell su -c \"ls -l /data/local/tmp/frida-server*; ps -A | grep -E 'frida|fs[0-9]'\"   (máy ảo)"
       ],
       "fixes": [
-        "Chạy Resume: script xoá bản cũ, tải đúng version rồi đẩy lên."
+        "Chạy Resume / chọn a: script kiểm kê mọi frida-server trên máy ảo (so sha256 với file trên máy tính) và mọi tiến trình, dừng + xoá bản lệch, đẩy đúng bản rồi kiểm tra lại.",
+        "Làm tay, cách 1 (đổi máy ảo theo máy tính): adb shell su -c \"pkill -f frida-server; rm -f /data/local/tmp/frida-server*\" rồi chọn a.",
+        "Làm tay, cách 2 (đổi máy tính theo máy ảo): tools\\venv\\Scripts\\python -m pip install \"frida==<bản trên máy ảo>\" frida-tools, rồi đặt FridaVersion trong config.json bằng bản đó."
       ],
       "action": "resume"
     },

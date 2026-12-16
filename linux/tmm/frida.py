@@ -200,38 +200,164 @@ def server_state():
     return {'version': ver, 'running': bool(re.match(r'^\d+', pid)), 'arch': remote_arch()}
 
 
-def set_server_arch(arch, version):
-    """Giữ mỗi bản ở /data/local/tmp/frida-server-<arch>, symlink /data/local/tmp/frida-server sang bản cần dùng."""
-    from .app import frida_arch
-    remote = '/data/local/tmp/frida-server-' + arch
-    missing = 'No such file' in ''.join(D.adbq('shell', 'ls', remote))
-    if not missing:
-        # Bản cũ trên máy ảo (vd 17.31.0) mà frida trên host đã lên 17.31.1 -> xoá để đẩy bản khớp
-        old = ' '.join(D.adbq('shell', remote, '--version')).strip()
-        if old != version:
-            C.info('frida-server-%s trên máy ảo là bản %r, cần %s -> tải + đẩy bản mới' % (arch, old, version))
-            D.root_cmd('pkill -f frida-server')
-            D.root_cmd('rm -f ' + remote)
-            missing = True
-    if missing:
-        dev_arch = frida_arch((D.S['dev'] or {}).get('abi', ''))
-        plain = not ''.join(D.adbq('shell', 'readlink', '/data/local/tmp/frida-server')).strip()
-        cur_ver = ' '.join(D.adbq('shell', '/data/local/tmp/frida-server', '--version')).strip()
-        if plain and arch == dev_arch and remote_arch() == arch and cur_ver == version:
-            C.info('Giữ lại frida-server %s đã có sẵn trên máy ảo' % arch)
-            D.root_cmd('mv /data/local/tmp/frida-server ' + remote)
-        else:
+# ------------------------------------------------------------------ đồng nhất frida hai bên
+# Kiểm kê mọi frida-server trên máy ảo trong MỘT lần chạy root: từng file (version + sha256), symlink, và
+# từng tiến trình đang chạy (file nào sinh ra nó). Version của file xác định bằng sha256 so với file ở
+# tools/frida trên máy tính (chắc chắn, kể cả bản arm64 không chạy được --version từ shell), không có thì
+# dùng --version. Như vậy bắt được cả trường hợp file đã thay mà tiến trình cũ vẫn chạy.
+INV_LINES = [
+    'for f in /data/local/tmp/frida-server* /data/local/tmp/fs[0-9]*; do',
+    '  [ -e "$f" ] || [ -L "$f" ] || continue',
+    '  if [ -L "$f" ]; then echo "LINK|$f|$(readlink "$f")"; continue; fi',
+    '  v=$("$f" --version 2>/dev/null | head -n 1)',
+    '  h=$(sha256sum "$f" 2>/dev/null | cut -d " " -f 1)',
+    '  echo "FILE|$f|$v|$h"',
+    'done',
+    'for d in /proc/[0-9]*; do',
+    "  c=$(tr '\\000' ' ' < $d/cmdline 2>/dev/null)",
+    '  case "$c" in */data/local/tmp/frida-server*|*/data/local/tmp/fs[0-9]*) ;; *) continue ;; esac',
+    '  case "$c" in *tmm_fridainv*|su\\ *|sh\\ *) continue ;; esac',
+    '  echo "PROC|${d#/proc/}|$(readlink $d/exe 2>/dev/null)|$c"',
+    'done',
+    'echo TMM_INV_END',
+]
+
+
+def host_hashes():
+    """sha256 -> version của các frida-server đã tải về tools/frida."""
+    import hashlib
+    m = {}
+    d = os.path.join(C.TOOLS, 'frida')
+    if not os.path.isdir(d):
+        return m
+    for n in os.listdir(d):
+        mm = re.match(r'^frida-server-(\d+\.\d+\.\d+)-android-(\S+)$', n)
+        if not mm or n.endswith('.xz'):
+            continue
+        with open(os.path.join(d, n), 'rb') as f:
+            m[hashlib.sha256(f.read()).hexdigest()] = mm.group(1)
+    return m
+
+
+def inventory():
+    out = D.root_script('fridainv', INV_LINES, quiet=True)
+    hashes = host_hashes()
+    files, links, procs = [], {}, []
+    for l in out:
+        p = l.strip().split('|')
+        if p[0] == 'FILE' and len(p) >= 2:
+            v = ''
+            if len(p) >= 3:
+                mv = re.match(r'^\s*(\d+\.\d+\.\d+)', p[2])
+                v = mv.group(1) if mv else ''
+            h = p[3].strip().lower() if len(p) >= 4 else ''
+            src = 'chạy --version'
+            if h and h in hashes:
+                v, src = hashes[h], 'sha256 khớp file trên máy tính'
+            elif not v:
+                src = 'không đọc được version'
+            files.append({'path': p[1], 'version': v, 'hash': h, 'source': src})
+        elif p[0] == 'LINK' and len(p) >= 3:
+            t = p[2].strip()
+            links[p[1]] = t if t.startswith('/') else '/data/local/tmp/' + t
+        elif p[0] == 'PROC' and len(p) >= 4:
+            exe = p[2].strip()
+            deleted = '(deleted)' in exe
+            b = re.sub(r'\s*\(deleted\)$', '', exe)
+            if not b.startswith('/data/local/tmp/'):
+                # chạy qua lớp dịch ARM: exe là trình dịch, file thật là tham số đầu của dòng lệnh
+                b = next((t for t in p[3].split() if t.startswith('/data/local/tmp/')), '')
+                b = links.get(b, b)
+            procs.append({'pid': p[1], 'bin': b, 'deleted': deleted, 'version': '', 'cmd': p[3].strip()})
+    for pr in procs:
+        f = next((x for x in files if x['path'] == pr['bin']), None)
+        if f and not pr['deleted']:
+            pr['version'] = f['version']
+    return {'files': files, 'links': links, 'procs': procs, 'ok': any('TMM_INV_END' in l for l in out)}
+
+
+def show_inventory(inv, want):
+    C.say('     máy tính : frida %s (tools/venv-linux)' % want, 'dgray')
+    if not inv['files'] and not inv['procs']:
+        C.say('     máy ảo   : chưa có frida-server nào trong /data/local/tmp', 'dgray')
+    for f in inv['files']:
+        ok = f['version'] == want
+        C.say('     máy ảo   : %-40s %-9s %s (%s)' % (f['path'], f['version'] or '?', 'KHỚP' if ok else 'LỆCH', f['source']),
+              'dgray' if ok else 'yellow')
+    for k, v in inv['links'].items():
+        C.say('     máy ảo   : %s -> %s' % (k, v), 'dgray')
+    for p in inv['procs']:
+        ok = p['version'] == want
+        tag = 'LỆCH (file đã bị xoá/thay, tiến trình cũ vẫn chạy)' if p['deleted'] else ('KHỚP' if ok else 'LỆCH')
+        C.say('     đang chạy: pid %-6s %-33s %-9s %s' % (p['pid'], p['bin'], p['version'] or '?', tag), 'dgray' if ok else 'yellow')
+
+
+def mismatch(inv, want, arch):
+    """Chuỗi lỗi đầu tiên khiến hai bên chưa đồng nhất, rỗng = khớp."""
+    if not inv['ok']:
+        return 'Không kiểm kê được frida-server trên máy ảo (chưa có root?)'
+    target = '/data/local/tmp/frida-server-' + arch
+    tf = next((f for f in inv['files'] if f['path'] == target), None)
+    if not tf:
+        return 'Chưa có %s trên máy ảo' % target
+    if tf['version'] != want:
+        return 'frida-server-%s trên máy ảo là bản %s, máy tính là frida %s' % (arch, tf['version'] or 'không rõ', want)
+    if inv['links'].get('/data/local/tmp/frida-server') != target:
+        return '/data/local/tmp/frida-server chưa trỏ tới frida-server-' + arch
+    bad = next((p for p in inv['procs'] if p['version'] != want), None)
+    if bad:
+        if bad['deleted']:
+            return 'Tiến trình frida-server cũ (pid %s) vẫn chạy dù file đã bị thay' % bad['pid']
+        return 'Đang chạy frida-server bản %s (pid %s, %s), máy tính là frida %s' % (bad['version'] or 'không rõ', bad['pid'], bad['bin'], want)
+    old = next((f for f in inv['files'] if f['version'] != want), None)
+    if old:
+        return 'Còn file frida-server cũ: %s (bản %s)' % (old['path'], old['version'] or 'không rõ')
+    if not any(p['bin'] == target for p in inv['procs']):
+        return 'frida-server %s (%s) chưa chạy' % (want, arch)
+    return ''
+
+
+def sync_server(arch, version, start=True, remove_random=False):
+    """Đưa máy ảo về đúng MỘT bản frida-server = frida trên máy tính: dừng mọi tiến trình frida-server, xoá
+    mọi file lệch version (cả bản tên ngẫu nhiên fsNNNNN của chế độ chạy nhanh), đẩy bản đúng nếu thiếu,
+    trỏ symlink. Trả về True nếu file + symlink đã đúng."""
+    if not version or not arch:
+        C.bad('Chưa biết version frida trên máy tính / kiến trúc cần dùng: không đồng nhất được.')
+        return False
+    inv = inventory()
+    if not inv['ok']:
+        C.bad('Không kiểm kê được frida-server trên máy ảo (cần root).')
+        return False
+    target = '/data/local/tmp/frida-server-' + arch
+    pids = [p['pid'] for p in inv['procs']]
+    if pids:
+        C.info('Dừng frida-server đang chạy (pid %s)' % ', '.join(pids))
+        D.root_cmd('kill -9 %s 2>/dev/null; pkill -f /data/local/tmp/frida-server' % ' '.join(pids))
+        C.wait_until('Đợi frida-server cũ dừng hẳn', lambda: not inventory()['procs'], 15, 1)
+    rm = [f['path'] for f in inv['files']
+          if f['version'] != version or (remove_random and re.search(r'/fs\d+$', f['path'])) or f['path'] == '/data/local/tmp/frida-server']
+    if rm:
+        C.info('Xoá frida-server lệch version / bản tên ngẫu nhiên cũ trên máy ảo: ' + ', '.join(rm))
+        D.root_cmd('rm -f ' + ' '.join(rm))
+    if not any(f['path'] == target and f['version'] == version for f in inv['files']):
+        b = server_file(version, arch)
+        if not b:
+            C.wait_user('Tải frida-server-%s-android-%s.xz (github.com/frida/frida/releases), giải nén vào '
+                        'tools/frida/ với tên frida-server-%s-android-%s' % (version, arch, version, arch))
             b = server_file(version, arch)
             if not b:
-                C.wait_user('Tải frida-server-%s-android-%s.xz (github.com/frida/frida/releases), giải nén vào '
-                            'tools/frida/ với tên frida-server-%s-android-%s' % (version, arch, version, arch))
-                b = server_file(version, arch)
-                if not b:
-                    return False
-            D.adb('push', b, remote, timeout=600)
-    D.root_cmd('chmod 755 ' + remote)
-    D.root_cmd('ln -sf %s /data/local/tmp/frida-server' % remote)
+                return False
+        D.adb('push', b, target, timeout=600, display='adb push tools/frida/%s %s' % (os.path.basename(b), target),
+              status='Đẩy frida-server %s (%s, %s) lên máy ảo' % (version, arch, C.fmt_size(os.path.getsize(b))))
+    D.root_cmd('chmod 755 %s; ln -sf %s /data/local/tmp/frida-server' % (target, target))
+    if start:
+        start_server()
     return True
+
+
+def set_server_arch(arch, version):
+    """Giữ tên cũ cho chỗ khác gọi (đổi kiến trúc khi app crash...): giờ là đồng nhất đầy đủ, không chạy."""
+    return sync_server(arch, version, start=False)
 
 
 def start_server():

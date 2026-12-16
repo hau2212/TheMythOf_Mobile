@@ -321,7 +321,8 @@ $script:StageDefs['app'] = [pscustomobject]@{
 # ==================================================================== 7. FRIDA-SERVER
 $script:StageDefs['frida'] = [pscustomobject]@{
     Id = 'frida'; Title = '7. frida-server trên máy ảo'; Critical = $false; RetryRunsFix = $false
-    Why = @('frida-server phải cùng version với frida trên host, và đúng kiến trúc mà APP chạy.',
+    Why = @('frida-server phải CÙNG version với frida trên máy tính, và đúng kiến trúc mà APP chạy.',
+        'Script kiểm kê mọi file frida-server trên máy ảo (so sha256 với file trên máy tính) và mọi tiến trình đang chạy, bản lệch nào cũng bị dừng + xoá.',
         'App arm64 trên máy x86_64 cần frida-server arm64 (chạy qua lớp dịch), không phải bản của máy ảo.',
         'Nó chạy bằng root và mất sau reboot -> resume tự chạy lại.')
     Check = {
@@ -331,18 +332,19 @@ $script:StageDefs['frida'] = [pscustomobject]@{
         }
         if (-not $script:FridaVersion) { $script:FridaVersion = Get-FridaClientVersion }
         $want = Get-WantFridaArch
-        Show-Cmd ('adb shell /data/local/tmp/frida-server --version   ;   adb shell readlink /data/local/tmp/frida-server   ;   ' + (Get-SuPrefix) + '"pidof frida-server"')
-        $s = Get-FridaServerState
-        if ($want -and $s.Arch -and $s.Arch -ne $want) {
-            return New-Result $false "frida-server trên máy là bản $($s.Arch), app cần bản $want" 'Script sẽ đổi sang bản khớp với app'
+        if (-not $script:FridaVersion) { return New-Result $false 'Không đọc được version frida trên máy tính' 'Chạy lại giai đoạn 1 (Host)' }
+        Show-Cmd 'adb push work\tmm_fridainv.sh + chạy bằng root: liệt kê frida-server* (version + sha256), symlink, tiến trình đang chạy'
+        $inv = Get-FridaInventory
+        $mm = Get-FridaMismatch $inv $script:FridaVersion $want
+        if ($mm) {
+            Show-FridaInventory $inv $script:FridaVersion
+            return New-Result $false $mm "Script sẽ dừng mọi frida-server, xoá bản lệch, đẩy frida-server $($script:FridaVersion) ($want) rồi chạy lại"
         }
-        if (-not $s.Version) { return New-Result $false 'Chưa có /data/local/tmp/frida-server (hoặc không chạy được)' "Script sẽ tải bản $want rồi push lên" }
-        if ($s.Version -ne $script:FridaVersion) { return New-Result $false "frida-server $($s.Version) khác client $($script:FridaVersion)" 'Script sẽ thay bằng bản khớp' }
-        if (-not $s.Running) { return New-Result $false "frida-server $($s.Version) chưa chạy" 'Script sẽ chạy nó (nền, root)' }
         if (-not (Test-FridaPs)) { return New-Result $false 'frida-ps không kết nối được frida-server' }
+        $p = ($inv.Procs | Where-Object { $_.Bin -eq "/data/local/tmp/frida-server-$want" } | Select-Object -First 1)
         $extra = ''
         if ($script:App -and $script:App.Translated) { $extra = " | bản $want chạy qua lớp dịch, khớp app $($script:App.AppAbi)" }
-        return New-Result $true "frida-server $($s.Version) đang chạy, khớp client$extra"
+        return New-Result $true "máy tính frida $($script:FridaVersion) = máy ảo frida-server $($script:FridaVersion) ($want, pid $($p.Pid)), frida-ps OK$extra"
     }
     Fix = {
         $want = Get-WantFridaArch
@@ -350,12 +352,13 @@ $script:StageDefs['frida'] = [pscustomobject]@{
         if ($script:App -and $script:App.Translated) {
             Info "App chạy $($script:App.AppAbi) qua lớp dịch, nên dùng frida-server bản $want thay vì bản của máy ảo."
         }
-        Invoke-Root 'pkill -f frida-server' | Out-Null
-        Start-Sleep -Seconds 1
-        if (-not (Set-FridaServerArch $want $script:FridaVersion)) { return }
-        Start-FridaServer
-        $s = Get-FridaServerState
-        if ((-not $s.Running -or -not $s.Version) -and $script:App -and $script:App.Translated) {
+        if (-not (Sync-FridaServer -Arch $want -Version $script:FridaVersion)) { return }
+        $inv = Get-FridaInventory
+        $mm = Get-FridaMismatch $inv $script:FridaVersion $want
+        if ($mm) { Warn "Sau khi đồng nhất vẫn chưa khớp: $mm"; Show-FridaInventory $inv $script:FridaVersion }
+        else { Ok "Đã đồng nhất: máy tính frida $($script:FridaVersion) = máy ảo frida-server $($script:FridaVersion) ($want)" }
+        $running = [bool]($inv.Procs | Where-Object { $_.Bin -eq "/data/local/tmp/frida-server-$want" })
+        if (-not $running -and $script:App -and $script:App.Translated) {
             Warn "frida-server bản $want không chạy được trên máy ảo này (lớp dịch ARM không chạy binary arm64 từ shell)."
             Hint 'Chuyển app sang chế độ không Frida: chỉ DNAT + CA hệ thống. App Java/Kotlin không pin cert thì vẫn đọc được.'
             if ($script:App.Framework -eq 'Flutter') { Hint 'App Flutter: Dart đọc CA hệ thống đã bind ở giai đoạn cert, nên app không pin cert thì không Frida vẫn đọc được. Burp báo lỗi TLS = app có pin: cần patch APK, máy thật arm64, hoặc APK có lib x86_64.' }
